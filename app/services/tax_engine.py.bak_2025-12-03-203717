@@ -1,0 +1,136 @@
+from datetime import date
+from decimal import Decimal
+from typing import Dict, Any
+
+from sqlalchemy.orm import Session
+from sqlalchemy import func, and_, or_
+
+from app.models.models import (
+    EmploymentIncome,
+    RentalIncome,
+    BusinessIncome,
+    RRSPContribution,
+    TFSAContribution,
+    CreditClaim,
+)
+
+
+def _sum_or_zero(value) -> Decimal:
+    if value is None:
+        return Decimal("0.00")
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def calculate_tax_summary(db: Session, user_id: int, tax_year: int) -> Dict[str, Any]:
+    """
+    Very first version of the tax engine:
+    - Aggregates income and deductions
+    - Returns a skeleton summary (no full CRA tables yet)
+    """
+
+    year_start = date(tax_year, 1, 1)
+    year_end = date(tax_year, 12, 31)
+
+    # Employment income: any record overlapping the tax year
+    employment_total = db.query(
+        func.sum(EmploymentIncome.gross_pay)
+    ).filter(
+        EmploymentIncome.user_id == user_id,
+        # (start_date <= year_end) AND (end_date IS NULL OR end_date >= year_start)
+        EmploymentIncome.start_date <= year_end,
+        or_(
+            EmploymentIncome.end_date.is_(None),
+            EmploymentIncome.end_date >= year_start,
+        ),
+    ).scalar()
+
+    employment_total = _sum_or_zero(employment_total)
+
+    # Rental income: same overlap logic
+    rental_total = db.query(
+        func.sum(RentalIncome.net_received)
+    ).filter(
+        RentalIncome.user_id == user_id,
+        RentalIncome.start_date <= year_end,
+        or_(
+            RentalIncome.end_date.is_(None),
+            RentalIncome.end_date >= year_start,
+        ),
+    ).scalar()
+
+    rental_total = _sum_or_zero(rental_total)
+
+    # Business income: date within year
+    business_total = db.query(
+        func.sum(BusinessIncome.amount)
+    ).filter(
+        BusinessIncome.user_id == user_id,
+        BusinessIncome.date >= year_start,
+        BusinessIncome.date <= year_end,
+    ).scalar()
+
+    business_total = _sum_or_zero(business_total)
+
+    # RRSP contributions for this tax year (both regular + carryforward)
+    rrsp_total = db.query(
+        func.sum(RRSPContribution.amount)
+    ).filter(
+        RRSPContribution.user_id == user_id,
+        RRSPContribution.tax_year == tax_year,
+    ).scalar()
+
+    rrsp_total = _sum_or_zero(rrsp_total)
+
+    # TFSA (not a deduction, but useful to show)
+    tfsa_total = db.query(
+        func.sum(TFSAContribution.amount)
+    ).filter(
+        TFSAContribution.user_id == user_id,
+        TFSAContribution.tax_year == tax_year,
+    ).scalar()
+
+    tfsa_total = _sum_or_zero(tfsa_total)
+
+    # Eligible credit estimates
+    credits_total = db.query(
+        func.sum(CreditClaim.amount_estimate)
+    ).filter(
+        CreditClaim.user_id == user_id,
+        CreditClaim.tax_year == tax_year,
+        CreditClaim.eligible.is_(True),
+    ).scalar()
+
+    credits_total = _sum_or_zero(credits_total)
+
+    # Simple skeleton for net income / taxable income
+    gross_income = employment_total + rental_total + business_total
+    net_income = gross_income - rrsp_total  # very simplified
+    taxable_income = net_income  # placeholder
+
+    # TODO: plug federal/provincial brackets and detailed credits later.
+    federal_tax_estimate = taxable_income * Decimal("0.20")  # placeholder 20%
+    provincial_tax_estimate = taxable_income * Decimal("0.10")  # placeholder 10%
+    total_tax_estimate = federal_tax_estimate + provincial_tax_estimate - credits_total
+
+    return {
+        "user_id": user_id,
+        "tax_year": tax_year,
+        "components": {
+            "employment_income": str(employment_total),
+            "rental_income_net": str(rental_total),
+            "business_income": str(business_total),
+            "rrsp_contributions": str(rrsp_total),
+            "tfsa_contributions": str(tfsa_total),
+            "eligible_credits_estimate": str(credits_total),
+        },
+        "summary": {
+            "gross_income": str(gross_income),
+            "net_income": str(net_income),
+            "taxable_income": str(taxable_income),
+            "federal_tax_estimate": str(federal_tax_estimate),
+            "provincial_tax_estimate": str(provincial_tax_estimate),
+            "total_tax_estimate": str(total_tax_estimate),
+        },
+    }

@@ -1,0 +1,159 @@
+"""
+Year summary helpers.
+
+Exports:
+- NoCalculationFound: exception for callers
+- YearSummary: minimal compatibility shim
+- get_year_summary(db, user_id, tax_year): convenience wrapper
+- save_tax_calculation: persist calculation results
+"""
+import json
+import logging
+from datetime import datetime
+from typing import Dict, Any, Optional
+from sqlalchemy.orm import Session
+
+from app import models
+
+logger = logging.getLogger("year_summary")
+
+
+class NoCalculationFound(Exception):
+    """Raised when no previous tax calculation is found for a user/year."""
+    pass
+
+
+class YearSummary:
+    """
+    Minimal compatibility shim for code that expects a YearSummary object.
+    Use .compute(db, user_id, tax_year) to compute a lightweight summary dict.
+    """
+
+    def __init__(self, db: Optional[Session] = None):
+        self.db = db
+
+    def compute(self, db: Optional[Session], user_id: int, tax_year: int) -> Dict[str, Any]:
+        """
+        Compute a minimal year summary:
+        - counts uploads for the user/tax_year (best-effort)
+        - returns a dict that resembles the previous summary structure
+        """
+        db_session = db or self.db
+        upload_count = 0
+        try:
+            if db_session is not None:
+                # try multiple execution styles to be maximally compatible across DB backends
+                try:
+                    res = db_session.execute("SELECT COUNT(*) FROM uploads WHERE user_id=%s AND tax_year=%s", (user_id, tax_year)).fetchone()
+                    upload_count = int(res[0]) if res else 0
+                except Exception:
+                    try:
+                        res = db_session.execute("SELECT COUNT(*) FROM uploads WHERE user_id=? AND tax_year=?", (user_id, tax_year)).fetchone()
+                        upload_count = int(res[0]) if res else 0
+                    except Exception:
+                        # ORM fallback
+                        Upload = getattr(models, "Upload", None)
+                        if Upload is not None:
+                            try:
+                                upload_count = db_session.query(Upload).filter_by(user_id=user_id, tax_year=tax_year).count()
+                            except Exception:
+                                upload_count = 0
+        except Exception as e:
+            logger.exception("YearSummary.compute: failed to count uploads: %s", e)
+            upload_count = 0
+
+        calculation = {
+            "user_id": user_id,
+            "tax_year": tax_year,
+            "upload_count": upload_count,
+            "summary_generated_at": datetime.utcnow().isoformat()
+        }
+        return calculation
+
+
+def get_year_summary(db: Session, user_id: int, tax_year: int) -> Dict[str, Any]:
+    """
+    Convenience wrapper expected by older code: returns the computed year summary dict.
+    Raises NoCalculationFound only if computation cannot be performed at all.
+    """
+    try:
+        ys = YearSummary(db)
+        result = ys.compute(db, user_id, tax_year)
+        if not result:
+            raise NoCalculationFound(f"No summary for user {user_id} year {tax_year}")
+        return result
+    except NoCalculationFound:
+        raise
+    except Exception as e:
+        logger.exception("get_year_summary failed: %s", e)
+        # convert to NoCalculationFound for compatibility if needed
+        raise NoCalculationFound(str(e))
+
+
+def save_tax_calculation(db: Session, user_id: int, tax_year: int, calculation_result: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Save or update a tax_calculations row for a given user and tax_year.
+    Stores calculation_result as payload_json (JSON column) when available.
+    """
+    try:
+        TaxCalculation = getattr(models, "TaxCalculation", None)
+        payload = calculation_result.copy()
+        payload_json = json.dumps(payload)
+
+        if TaxCalculation is not None:
+            # Try to find existing calculation
+            existing = db.query(TaxCalculation).filter_by(user_id=user_id, tax_year=tax_year).first()
+            if existing:
+                # attempt to set payload_json if column exists
+                try:
+                    existing.payload_json = payload_json
+                except Exception:
+                    try:
+                        setattr(existing, "payload_json", payload_json)
+                    except Exception:
+                        pass
+                try:
+                    existing.updated_at = datetime.utcnow()
+                except Exception:
+                    pass
+                db.add(existing)
+                db.commit()
+                logger.info("Updated tax_calculation id=%s user=%s year=%s", getattr(existing, "id", None), user_id, tax_year)
+                return {"ok": True, "id": getattr(existing, "id", None)}
+            else:
+                # try to create new
+                try:
+                    new = TaxCalculation(user_id=user_id, tax_year=tax_year, payload_json=payload_json, created_at=datetime.utcnow())
+                    db.add(new)
+                    db.commit()
+                    logger.info("Created tax_calculation id=%s user=%s year=%s", getattr(new, "id", None), user_id, tax_year)
+                    return {"ok": True, "id": getattr(new, "id", None)}
+                except Exception as e_new:
+                    logger.exception("Failed to insert TaxCalculation with payload_json: %s", e_new)
+                    try:
+                        new = TaxCalculation(user_id=user_id, tax_year=tax_year, created_at=datetime.utcnow())
+                        try:
+                            setattr(new, "payload_json", payload_json)
+                        except Exception:
+                            pass
+                        db.add(new)
+                        db.commit()
+                        return {"ok": True, "id": getattr(new, "id", None), "note": "created without payload_json column"}
+                    except Exception as e_fallback:
+                        logger.exception("Fallback insert also failed: %s", e_fallback)
+                        db.rollback()
+                        return {"ok": False, "error": str(e_fallback)}
+        else:
+            logger.warning("TaxCalculation model not present; saving skipped.")
+            return {"ok": False, "note": "TaxCalculation model missing"}
+    except Exception as e:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.exception("save_tax_calculation failed: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+# explicit exports for clarity
+__all__ = ["NoCalculationFound", "YearSummary", "get_year_summary", "save_tax_calculation"]

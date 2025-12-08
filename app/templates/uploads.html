@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Data uploads – Canada Tax App V2</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin:0; padding:1.5rem; background:#f3f4f6; color:#111827; }
+    .card { background:#fff; border-radius:12px; padding:16px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); margin-bottom:12px; }
+    h1 { font-size:1.5rem; margin-bottom:0.5rem; }
+    label { font-size:0.85rem; display:block; margin-bottom:4px; }
+    input, select { padding:8px; border-radius:8px; border:1px solid #d1d5db; width:100%; box-sizing:border-box; }
+    button { padding:8px 14px; border-radius:8px; border:none; background:#2563eb; color:white; cursor:pointer; }
+    .row { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-top:8px; }
+    .status.ok { color:#16a34a; } .status.err { color:#dc2626; }
+  </style>
+</head>
+<body>
+  <h1>Data uploads</h1>
+  <p>Upload CSV files for employment, rental, property expenses and other CRA items for <strong>2025</strong>.</p>
+  <p><a href="/app/summary?tax_year=2025">&larr; Back to summary</a></p>
+
+  <div class="card">
+    <h2>Upload CSV</h2>
+    <div class="row">
+      <div>
+        <label for="tax_year">Tax year</label>
+        <input id="tax_year" name="tax_year" type="number" min="2000" value="2025" />
+      </div>
+      <div>
+        <label for="upload_type">Upload type</label>
+        <select id="upload_type" name="upload_type">
+          <option value="employment">Employment income CSV</option>
+          <option value="rental">Rental income CSV</option>
+          <option value="expenses">Property expenses CSV</option>
+          <option value="other-cra-items">Other CRA line items CSV</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="file">CSV file</label>
+        <input id="file" name="file" type="file" accept=".csv" />
+      </div>
+    </div>
+
+    <button id="upload-btn" type="button">Upload &amp; import</button>
+    <div id="upload-status" class="status"></div>
+    <div style="margin-top:12px; color:#6b7280;">
+      <strong>Expected headers (minimal):</strong>
+      <ul>
+        <li><strong>Rental:</strong> property_id, company_id, platform, unit_name, province_of_supply, start_date, end_date, nights, gross_payout</li>
+        <li><strong>Employment:</strong> employer_id, start_date, end_date, gross_pay, income_tax_withheld, cpp_withheld, ei_withheld</li>
+        <li><strong>Expenses:</strong> company_id, property_id, category, description, amount, year, month</li>
+        <li><strong>Other CRA:</strong> line_number, description, amount</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    const uploadBtn = document.getElementById("upload-btn");
+    const statusEl = document.getElementById("upload-status");
+    const fileInput = document.getElementById("file");
+    const taxYearInput = document.getElementById("tax_year");
+    const uploadTypeSelect = document.getElementById("upload_type");
+
+    uploadBtn.addEventListener("click", async () => {
+      const taxYear = (taxYearInput.value || "").trim();
+      const uploadType = uploadTypeSelect.value;
+      const file = fileInput.files[0];
+
+      if (!taxYear) { statusEl.textContent = "Tax year is required."; statusEl.className="status err"; return; }
+      if (!file) { statusEl.textContent = "Please choose a CSV file."; statusEl.className="status err"; return; }
+
+      const endpoint = `/api/v2/uploads/${encodeURIComponent(uploadType)}?tax_year=${encodeURIComponent(taxYear)}`;
+      const formData = new FormData();
+      formData.append("file", file);
+
+      uploadBtn.disabled = true; statusEl.textContent = "Uploading and importing..."; statusEl.className="status";
+      try {
+        const res = await fetch(endpoint, { method: "POST", body: formData });
+        const text = await res.text();
+        let payload = null;
+        try { payload = JSON.parse(text); } catch(e){}
+        if (!res.ok) {
+          statusEl.textContent = "Error " + res.status + ": " + (payload?.detail || text);
+          statusEl.className="status err"; return;
+        }
+        const rowsInserted = payload?.rows_inserted ?? "unknown";
+        const uploadId = payload?.upload_id ?? "n/a";
+        statusEl.textContent = "OK – upload_id=" + uploadId + ", rows_inserted=" + rowsInserted;
+        statusEl.className = "status ok";
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = "Unexpected error – check server logs.";
+        statusEl.className = "status err";
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

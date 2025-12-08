@@ -1,0 +1,385 @@
+import csv
+import io
+from typing import Tuple
+
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+
+
+def _create_upload_row(
+    db: Session,
+    *,
+    user_id: int,
+    upload_type: str,
+    original_filename: str,
+) -> int:
+    """
+    Insert a row into uploads with status='pending' and rows_inserted=0.
+    Returns the new upload_id.
+    """
+    result = db.execute(
+        text(
+            """
+            INSERT INTO uploads (user_id, upload_type, original_filename, rows_inserted, status, created_at)
+            VALUES (:uid, :utype, :fname, 0, 'pending', NOW())
+            """
+        ),
+        {"uid": user_id, "utype": upload_type, "fname": original_filename},
+    )
+    db.commit()
+    upload_id = result.lastrowid
+    return int(upload_id)
+
+
+def _finalize_upload_row(
+    db: Session,
+    *,
+    upload_id: int,
+    rows_inserted: int,
+    status: str,
+):
+    db.execute(
+        text(
+            """
+            UPDATE uploads
+            SET rows_inserted = :rows, status = :status
+            WHERE id = :upload_id
+            """
+        ),
+        {"rows": rows_inserted, "status": status, "upload_id": upload_id},
+    )
+    db.commit()
+
+
+def _parse_csv(file_bytes: bytes) -> csv.DictReader:
+    text_data = file_bytes.decode("utf-8-sig")
+    f = io.StringIO(text_data)
+    reader = csv.DictReader(f)
+    return reader
+
+
+def _process_employment_csv(
+    db: Session,
+    *,
+    user_id: int,
+    tax_year: int,
+    upload_id: int,
+    reader: csv.DictReader,
+) -> int:
+    required = [
+        "employer_id",
+        "start_date",
+        "end_date",
+        "gross_pay",
+        "income_tax_withheld",
+        "cpp_withheld",
+        "ei_withheld",
+    ]
+    rows_inserted = 0
+
+    for row in reader:
+        if not any(v.strip() for v in row.values() if isinstance(v, str)):
+            # skip completely empty rows
+            continue
+
+        for col in required:
+            if col not in row or row[col] is None or row[col] == "":
+                raise ValueError(f"Missing required column '{col}' in employment CSV")
+
+        params = {
+            "uid": user_id,
+            "employer_id": int(row["employer_id"]),
+            "start_date": row["start_date"],
+            "end_date": row["end_date"],
+            "gross_pay": float(row["gross_pay"] or 0),
+            "income_tax_withheld": float(row["income_tax_withheld"] or 0),
+            "cpp_withheld": float(row["cpp_withheld"] or 0),
+            "ei_withheld": float(row["ei_withheld"] or 0),
+            "upload_id": upload_id,
+        }
+
+        db.execute(
+            text(
+                """
+                INSERT INTO employment_income (
+                    user_id,
+                    employer_id,
+                    start_date,
+                    end_date,
+                    gross_pay,
+                    income_tax_withheld,
+                    cpp_withheld,
+                    ei_withheld,
+                    source_type,
+                    upload_id
+                )
+                VALUES (
+                    :uid,
+                    :employer_id,
+                    :start_date,
+                    :end_date,
+                    :gross_pay,
+                    :income_tax_withheld,
+                    :cpp_withheld,
+                    :ei_withheld,
+                    'upload',
+                    :upload_id
+                )
+                """
+            ),
+            params,
+        )
+        rows_inserted += 1
+
+    db.commit()
+    return rows_inserted
+
+
+def _process_rental_csv(
+    db: Session,
+    *,
+    user_id: int,
+    tax_year: int,
+    upload_id: int,
+    reader: csv.DictReader,
+) -> int:
+    required = [
+        "property_id",
+        "company_id",
+        "platform",
+        "unit_name",
+        "province_of_supply",
+        "start_date",
+        "end_date",
+        "nights",
+        "gross_payout",
+        "platform_fees",
+        "gst_collected",
+        "net_received",
+        "is_short_term",
+    ]
+    rows_inserted = 0
+
+    for row in reader:
+        if not any(v.strip() for v in row.values() if isinstance(v, str)):
+            continue
+
+        for col in required:
+            if col not in row or row[col] is None or row[col] == "":
+                raise ValueError(f"Missing required column '{col}' in rental CSV")
+
+        params = {
+            "uid": user_id,
+            "property_id": int(row["property_id"]),
+            "company_id": int(row["company_id"]),
+            "platform": row["platform"],
+            "unit_name": row["unit_name"],
+            "province_of_supply": row["province_of_supply"],
+            "start_date": row["start_date"],
+            "end_date": row["end_date"],
+            "nights": int(row["nights"] or 0),
+            "gross_payout": float(row["gross_payout"] or 0),
+            "platform_fees": float(row["platform_fees"] or 0),
+            "gst_collected": float(row["gst_collected"] or 0),
+            "net_received": float(row["net_received"] or 0),
+            "is_short_term": int(row["is_short_term"] or 0),
+            "upload_id": upload_id,
+        }
+
+        db.execute(
+            text(
+                """
+                INSERT INTO rental_income (
+                    user_id,
+                    property_id,
+                    company_id,
+                    platform,
+                    unit_name,
+                    province_of_supply,
+                    start_date,
+                    end_date,
+                    nights,
+                    gross_payout,
+                    platform_fees,
+                    gst_collected,
+                    net_received,
+                    is_short_term,
+                    source_type,
+                    upload_id
+                )
+                VALUES (
+                    :uid,
+                    :property_id,
+                    :company_id,
+                    :platform,
+                    :unit_name,
+                    :province_of_supply,
+                    :start_date,
+                    :end_date,
+                    :nights,
+                    :gross_payout,
+                    :platform_fees,
+                    :gst_collected,
+                    :net_received,
+                    :is_short_term,
+                    'upload',
+                    :upload_id
+                )
+                """
+            ),
+            params,
+        )
+        rows_inserted += 1
+
+    db.commit()
+    return rows_inserted
+
+
+def _process_expenses_csv(
+    db: Session,
+    *,
+    user_id: int,
+    tax_year: int,
+    upload_id: int,
+    reader: csv.DictReader,
+) -> int:
+    required = [
+        "year",
+        "month",
+        "category",
+        "amount",
+    ]
+    rows_inserted = 0
+
+    for row in reader:
+        if not any(v.strip() for v in row.values() if isinstance(v, str)):
+            continue
+
+        for col in required:
+            if col not in row or row[col] is None or row[col] == "":
+                raise ValueError(f"Missing required column '{col}' in expenses CSV")
+
+        params = {
+            "uid": user_id,
+            "year": int(row["year"]),
+            "month": int(row["month"]),
+            "company_id": int(row["company_id"]) if row.get("company_id") else None,
+            "property_id": int(row["property_id"]) if row.get("property_id") else None,
+            "category": row["category"],
+            "amount": float(row["amount"] or 0),
+            "guest_only": int(row["guest_only"] or 0) if row.get("guest_only") else 0,
+            "upload_id": upload_id,
+        }
+
+        db.execute(
+            text(
+                """
+                INSERT INTO expenses (
+                    user_id,
+                    year,
+                    month,
+                    company_id,
+                    property_id,
+                    category,
+                    amount,
+                    guest_only,
+                    source_type,
+                    upload_id
+                )
+                VALUES (
+                    :uid,
+                    :year,
+                    :month,
+                    :company_id,
+                    :property_id,
+                    :category,
+                    :amount,
+                    :guest_only,
+                    'upload',
+                    :upload_id
+                )
+                """
+            ),
+            params,
+        )
+        rows_inserted += 1
+
+    db.commit()
+    return rows_inserted
+
+
+def process_upload(
+    upload_type: str,
+    file,
+    user_id: int,
+    tax_year: int,
+    db: Session,
+) -> Tuple[int, int]:
+    """
+    Main entry point used by the API.
+    Returns (upload_id, rows_inserted).
+    """
+    file_bytes = file.file.read()
+    reader = _parse_csv(file_bytes)
+
+    upload_id = _create_upload_row(
+        db,
+        user_id=user_id,
+        upload_type=upload_type,
+        original_filename=file.filename or "",
+    )
+
+    try:
+        if upload_type == "employment":
+            rows = _process_employment_csv(
+                db,
+                user_id=user_id,
+                tax_year=tax_year,
+                upload_id=upload_id,
+                reader=reader,
+            )
+        elif upload_type == "rental":
+            rows = _process_rental_csv(
+                db,
+                user_id=user_id,
+                tax_year=tax_year,
+                upload_id=upload_id,
+                reader=reader,
+            )
+        elif upload_type == "expenses":
+            rows = _process_expenses_csv(
+                db,
+                user_id=user_id,
+                tax_year=tax_year,
+                upload_id=upload_id,
+                reader=reader,
+            )
+        else:
+            raise ValueError(f"Unknown upload_type: {upload_type}")
+
+        _finalize_upload_row(
+            db,
+            upload_id=upload_id,
+            rows_inserted=rows,
+            status="completed",
+        )
+        return upload_id, rows
+
+    except Exception:
+        # Mark upload as failed and re-raise
+        _finalize_upload_row(
+            db,
+            upload_id=upload_id,
+            rows_inserted=0,
+            status="failed",
+        )
+        raise
+
+# -----------------------------------------------------------------------------
+# Legacy compatibility stub
+# Some modules still import record_upload; keep a no-op here so the app starts.
+# Real logging/processing is handled by process_upload and related functions.
+# -----------------------------------------------------------------------------
+def record_upload(*args, **kwargs):
+    """Backward-compatible no-op. Safe to remove once all imports are updated."""
+    return None

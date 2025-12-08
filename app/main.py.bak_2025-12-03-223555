@@ -1,0 +1,315 @@
+from fastapi import FastAPI
+
+from app.api.v2.tax_summary import router as tax_v2_router
+
+app = FastAPI(
+    title="Tax App V2",
+    version="0.1.0",
+)
+
+
+@app.get("/")
+def read_root():
+    return {"status": "ok", "message": "Tax App V2 is running"}
+
+
+app.include_router(tax_v2_router, prefix="/api/v2")
+
+from fastapi.responses import HTMLResponse  # for serving simple HTML UI
+
+@app.get("/app", response_class=HTMLResponse)
+async def tax_app_frontend():
+    return """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Canada Tax App V2</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 1.5rem;
+      background: #0f172a;
+      color: #e5e7eb;
+    }
+    h1 {
+      font-size: 1.5rem;
+      margin-bottom: 0.5rem;
+    }
+    .card {
+      background: #020617;
+      border-radius: 0.75rem;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1rem;
+      border: 1px solid #1f2937;
+    }
+    .card h2 {
+      font-size: 1.1rem;
+      margin-top: 0;
+      margin-bottom: 0.75rem;
+    }
+    label {
+      font-size: 0.875rem;
+      display: block;
+      margin-bottom: 0.25rem;
+    }
+    input {
+      background: #020617;
+      border-radius: 0.5rem;
+      border: 1px solid #4b5563;
+      padding: 0.4rem 0.6rem;
+      color: #e5e7eb;
+      width: 100%;
+      box-sizing: border-box;
+    }
+    input:focus {
+      outline: none;
+      border-color: #38bdf8;
+      box-shadow: 0 0 0 1px #38bdf8;
+    }
+    button {
+      margin-top: 0.75rem;
+      padding: 0.5rem 1.1rem;
+      border-radius: 0.5rem;
+      border: none;
+      font-weight: 500;
+      cursor: pointer;
+      background: linear-gradient(to right, #22c55e, #22d3ee);
+      color: #020617;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 1rem;
+    }
+    .tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      padding: 0.15rem 0.4rem;
+      border-radius: 999px;
+      background: #1e293b;
+      margin-left: 0.35rem;
+      color: #9ca3af;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    th, td {
+      padding: 0.35rem 0.5rem;
+      border-bottom: 1px solid #1f2937;
+      text-align: left;
+      white-space: nowrap;
+    }
+    th {
+      font-weight: 600;
+      color: #9ca3af;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      background: #1f2937;
+      font-size: 0.75rem;
+    }
+    .pill span {
+      opacity: 0.8;
+    }
+    .status {
+      font-size: 0.85rem;
+      margin-top: 0.4rem;
+      min-height: 1.2em;
+    }
+    .status.ok {
+      color: #4ade80;
+    }
+    .status.err {
+      color: #f97373;
+    }
+    .muted {
+      color: #9ca3af;
+      font-size: 0.8rem;
+    }
+    .mt-sm { margin-top: 0.5rem; }
+    .mt-md { margin-top: 0.75rem; }
+  </style>
+</head>
+<body>
+  <h1>Canada Tax App V2 <span class="tag">beta</span></h1>
+  <div class="muted mt-sm">
+    Backend: <code class="mono">/api/v2/tax/summary</code> &middot;
+    DB: <code class="mono">tax_app</code> &middot;
+    Engine: bracket-based + property breakdown
+  </div>
+
+  <div class="card" id="form-card">
+    <h2>Run a tax projection</h2>
+    <form id="tax-form">
+      <div class="row">
+        <div>
+          <label for="user_id">User ID</label>
+          <input id="user_id" name="user_id" type="number" value="2" min="1" />
+        </div>
+        <div>
+          <label for="tax_year">Tax year</label>
+          <input id="tax_year" name="tax_year" type="number" value="2025" min="2000" />
+        </div>
+      </div>
+      <button type="submit" id="run-btn">Calculate tax</button>
+      <div id="status" class="status"></div>
+    </form>
+  </div>
+
+  <div class="row">
+    <div class="card" id="summary-card">
+      <h2>Summary</h2>
+      <div id="summary-content" class="muted">Run a calculation to see results.</div>
+    </div>
+
+    <div class="card" id="components-card">
+      <h2>Income & contributions</h2>
+      <div id="components-content" class="muted">Will show employment, rental, RRSP, TFSA etc.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Property breakdown</h2>
+    <div id="property-content" class="muted">Will show per-property net results for short-term rentals.</div>
+  </div>
+
+  <script>
+    function formatMoney(value) {
+      const num = Number(value || 0);
+      return num.toLocaleString("en-CA", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    }
+
+    const form = document.getElementById("tax-form");
+    const statusEl = document.getElementById("status");
+    const runBtn = document.getElementById("run-btn");
+    const summaryEl = document.getElementById("summary-content");
+    const componentsEl = document.getElementById("components-content");
+    const propertyEl = document.getElementById("property-content");
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+
+      const userId = document.getElementById("user_id").value.trim();
+      const taxYear = document.getElementById("tax_year").value.trim();
+
+      if (!userId || !taxYear) {
+        statusEl.textContent = "User ID and tax year are required.";
+        statusEl.className = "status err";
+        return;
+      }
+
+      const url = `/api/v2/tax/summary?user_id=${encodeURIComponent(
+        userId
+      )}&tax_year=${encodeURIComponent(taxYear)}`;
+
+      try {
+        statusEl.textContent = "Calling tax engine...";
+        statusEl.className = "status";
+        runBtn.disabled = true;
+
+        const res = await fetch(url);
+        if (!res.ok) {
+          const txt = await res.text();
+          statusEl.textContent = `Error ${res.status}: ${txt}`;
+          statusEl.className = "status err";
+          return;
+        }
+
+        const data = await res.json();
+        statusEl.textContent = "OK – result loaded from V2 engine.";
+        statusEl.className = "status ok";
+
+        // Summary block
+        const s = data.summary || {};
+        summaryEl.innerHTML = `
+          <div class="mono">
+            <div><strong>Gross income:</strong> $${formatMoney(s.gross_income)}</div>
+            <div><strong>Net income:</strong> $${formatMoney(s.net_income)}</div>
+            <div class="mt-sm"><strong>Taxable income:</strong> $${formatMoney(s.taxable_income)}</div>
+            <div class="mt-sm"><strong>Federal tax:</strong> $${formatMoney(s.federal_tax_estimate)}</div>
+            <div><strong>Provincial tax:</strong> $${formatMoney(s.provincial_tax_estimate)}</div>
+            <div><strong>Total tax:</strong> $${formatMoney(s.total_tax_estimate)}</div>
+          </div>
+        `;
+
+        // Components block
+        const c = data.components || {};
+        componentsEl.innerHTML = `
+          <table>
+            <tbody>
+              <tr><th>Employment income</th><td class="mono">$${formatMoney(c.employment_income)}</td></tr>
+              <tr><th>Rental income (net)</th><td class="mono">$${formatMoney(c.rental_income_net)}</td></tr>
+              <tr><th>Business income</th><td class="mono">$${formatMoney(c.business_income)}</td></tr>
+              <tr><th>RRSP contributions</th><td class="mono">$${formatMoney(c.rrsp_contributions)}</td></tr>
+              <tr><th>TFSA contributions</th><td class="mono">$${formatMoney(c.tfsa_contributions)}</td></tr>
+              <tr><th>Eligible credits est.</th><td class="mono">$${formatMoney(c.eligible_credits_estimate)}</td></tr>
+            </tbody>
+          </table>
+        `;
+
+        // Property breakdown
+        const props = data.property_breakdown || [];
+        if (!props.length) {
+          propertyEl.innerHTML = '<span class="muted">No property breakdown for this user/year.</span>';
+        } else {
+          let rows = props.map((p) => {
+            return `
+              <tr>
+                <td class="mono">${p.property_id}</td>
+                <td>${p.property_name || ""}</td>
+                <td class="mono">$${formatMoney(p.rental_net)}</td>
+                <td class="mono">$${formatMoney(p.expenses_total)}</td>
+                <td class="mono">$${formatMoney(p.net_after_expenses)}</td>
+              </tr>
+            `;
+          }).join("");
+
+          propertyEl.innerHTML = `
+            <div class="muted mt-sm">Per-property net for this user/year.</div>
+            <div style="overflow-x:auto; margin-top:0.75rem;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Property</th>
+                    <th>Rental net</th>
+                    <th>Expenses</th>
+                    <th>Net after expenses</th>
+                  </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+          `;
+        }
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = "Unexpected error – see console for details.";
+        statusEl.className = "status err";
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
+    """

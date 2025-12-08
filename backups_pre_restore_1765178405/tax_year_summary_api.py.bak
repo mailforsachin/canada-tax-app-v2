@@ -1,0 +1,43 @@
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+from app.core.auth import get_current_user
+from app.db.session import get_db
+from app.services.year_summary import save_tax_calculation
+
+router = APIRouter()
+# main.py should include this under prefix '/api/v2' or similar
+
+
+@router.get("/tax/year-summary")
+def year_summary(tax_year: int = 2025, db: Session = Depends(get_db), current_user = Depends(get_current_user)):
+    """
+    Compute and return the year summary for the logged-in user.
+    This endpoint now persists the computed result using save_tax_calculation.
+    """
+    user_id = getattr(current_user, "id", None)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid user")
+
+    # Placeholder: compute summary based on uploads and other data.
+    # Keep computation minimal here; ideally call your tax engine.
+    try:
+        # Example minimal calculation: count uploads for the user/year
+        q = "SELECT COUNT(*) FROM uploads WHERE user_id=%s AND tax_year=%s"
+        try:
+            res = db.execute(q, (user_id, tax_year)).fetchone()
+            upload_count = int(res[0]) if res else 0
+        except Exception:
+            # Fallback if uploads table or SQL fails
+            upload_count = 0
+
+        calculation = {
+            "user_id": user_id,
+            "tax_year": tax_year,
+            "upload_count": upload_count,
+            "computed_at": __import__("datetime").datetime.utcnow().isoformat()
+        }
+
+        saved = save_tax_calculation(db=db, user_id=user_id, tax_year=tax_year, calculation_result=calculation)
+        return {"ok": True, "calculation": calculation, "saved": saved}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

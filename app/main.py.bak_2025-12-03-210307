@@ -1,0 +1,16 @@
+from fastapi import FastAPI
+
+from app.api.v2.tax_summary import router as tax_v2_router
+
+app = FastAPI(
+    title="Tax App V2",
+    version="0.1.0",
+)
+
+
+@app.get("/")
+def read_root():
+    return {"status": "ok", "message": "Tax App V2 is running"}
+
+
+app.include_router(tax_v2_router, prefix="/api/v2")

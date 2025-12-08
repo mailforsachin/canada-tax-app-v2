@@ -1,0 +1,47 @@
+from typing import Any, Dict
+from contextlib import contextmanager
+
+from app.db.session import SessionLocal
+from app.services import upload_service
+
+
+@contextmanager
+def get_db_session():
+    """Simple context manager around SessionLocal so we always close the DB."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def process_uploaded_csv(
+    user_id: int,
+    tax_year: int,
+    upload_type: str,
+    upload_file: Any,
+) -> Dict[str, Any]:
+    """
+    Adapter used by /api/v2/uploads/{upload_type}?tax_year=YYYY
+
+    Delegates to the existing app.services.upload_service.process_upload,
+    which already knows how to handle rental / employment / expenses CSVs.
+    """
+    # upload_file is a fastapi.UploadFile; the old code accepted 'file',
+    # so we pass it through as-is.
+    with get_db_session() as db:
+        upload_id, rows_inserted = upload_service.process_upload(
+            upload_type=upload_type,
+            file=upload_file,
+            user_id=user_id,
+            tax_year=tax_year,
+            db=db,
+        )
+
+    return {
+        "upload_id": upload_id,
+        "rows_inserted": rows_inserted,
+        "user_id": user_id,
+        "tax_year": tax_year,
+        "upload_type": upload_type,
+    }

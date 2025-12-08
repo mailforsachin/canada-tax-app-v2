@@ -1,0 +1,303 @@
+import json
+from typing import Dict, Any
+
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+
+# ---- Tax brackets (approximate, simplified) ----
+# You can tweak these later as CRA updates numbers.
+
+FEDERAL_BRACKETS_2024 = [
+    (0,      0.15),
+    (55867,  0.205),
+    (111733, 0.26),
+    (173205, 0.29),
+    (246752, 0.33),
+]
+
+ALBERTA_BRACKETS_2024 = [
+    (0,      0.10),
+    (142292, 0.12),
+    (170751, 0.13),
+    (227668, 0.14),
+    (341502, 0.15),
+]
+
+
+def _bracket_tax(income: float, brackets) -> float:
+    """
+    Simple marginal tax calculator.
+    `brackets` is a list of (threshold, rate).
+    Thresholds must be sorted ascending.
+    """
+    if income <= 0:
+        return 0.0
+
+    tax = 0.0
+    last_threshold = 0.0
+
+    # Go through brackets one by one
+    for i, (threshold, rate) in enumerate(brackets):
+        # If this is not the first bracket, previous threshold is last_threshold
+        if income <= threshold:
+            # All income is within this bracket
+            tax += max(0.0, income - last_threshold) * rate
+            return tax
+
+        # Income goes past this threshold: full bracket taxed
+        if i == 0:
+            # First bracket starts at 0
+            tax += max(0.0, min(income, threshold) - 0.0) * rate
+        else:
+            tax += max(0.0, threshold - last_threshold) * rate
+
+        last_threshold = threshold
+
+    # Anything above the last threshold is taxed at the last rate
+    final_rate = brackets[-1][1]
+    tax += max(0.0, income - last_threshold) * final_rate
+    return tax
+
+
+def _sum_scalar(db: Session, sql: str, params: Dict[str, Any]) -> float:
+    """Helper to run a SQL and return a single float (or 0)."""
+    row = db.execute(text(sql), params).fetchone()
+    if not row:
+        return 0.0
+    val = list(row)[0]
+    return float(val or 0.0)
+
+
+def _compute_components(db: Session, user_id: int, tax_year: int) -> Dict[str, Any]:
+    # Employment income (sum of gross_pay)
+    employment_income = _sum_scalar(
+        db,
+        """
+        SELECT SUM(gross_pay)
+        FROM employment_income
+        WHERE user_id = :user_id
+          AND YEAR(start_date) = :tax_year
+        """,
+        {"user_id": user_id, "tax_year": tax_year},
+    )
+
+    # Rental net (sum of net_received)
+    rental_income_net = _sum_scalar(
+        db,
+        """
+        SELECT SUM(net_received)
+        FROM rental_income
+        WHERE user_id = :user_id
+          AND YEAR(start_date) = :tax_year
+        """,
+        {"user_id": user_id, "tax_year": tax_year},
+    )
+
+    # Business income
+    business_income = _sum_scalar(
+        db,
+        """
+        SELECT SUM(amount)
+        FROM business_income
+        WHERE user_id = :user_id
+          AND YEAR(date) = :tax_year
+        """,
+        {"user_id": user_id, "tax_year": tax_year},
+    )
+
+    # RRSP contributions (deductible)
+    rrsp_contributions = _sum_scalar(
+        db,
+        """
+        SELECT SUM(amount)
+        FROM rrsp_contributions
+        WHERE user_id = :user_id
+          AND tax_year = :tax_year
+        """,
+        {"user_id": user_id, "tax_year": tax_year},
+    )
+
+    # TFSA contributions (not deductible, but useful to show)
+    tfsa_contributions = _sum_scalar(
+        db,
+        """
+        SELECT SUM(amount)
+        FROM tfsa_contributions
+        WHERE user_id = :user_id
+          AND tax_year = :tax_year
+        """,
+        {"user_id": user_id, "tax_year": tax_year},
+    )
+
+    # Eligible credits (numeric estimate for now)
+    eligible_credits_estimate = _sum_scalar(
+        db,
+        """
+        SELECT SUM(amount_estimate)
+        FROM credit_claims
+        WHERE user_id = :user_id
+          AND tax_year = :tax_year
+          AND eligible = 1
+        """,
+        {"user_id": user_id, "tax_year": tax_year},
+    )
+
+    return {
+        "employment_income": employment_income,
+        "rental_income_net": rental_income_net,
+        "business_income": business_income,
+        "rrsp_contributions": rrsp_contributions,
+        "tfsa_contributions": tfsa_contributions,
+        "eligible_credits_estimate": eligible_credits_estimate,
+    }
+
+
+def _compute_property_breakdown(db: Session, user_id: int, tax_year: int):
+    """
+    Per-property breakdown:
+      - net_rental
+      - expenses
+      - net_after_expenses
+    using properties + rental_income + expenses.
+    """
+    rows = db.execute(
+        text(
+            """
+            SELECT
+                p.id AS property_id,
+                p.name AS property_name,
+                COALESCE(SUM(DISTINCT r.net_received), 0) AS rental_net,
+                COALESCE(SUM(DISTINCT e.amount), 0) AS expenses_total
+            FROM properties p
+            LEFT JOIN rental_income r
+              ON r.property_id = p.id
+             AND r.user_id = :user_id
+             AND YEAR(r.start_date) = :tax_year
+            LEFT JOIN expenses e
+              ON e.property_id = p.id
+             AND e.user_id = :user_id
+             AND e.year = :tax_year
+            WHERE p.user_id = :user_id
+            GROUP BY p.id, p.name
+            ORDER BY p.id
+            """
+        ),
+        {"user_id": user_id, "tax_year": tax_year},
+    ).fetchall()
+
+    breakdown = []
+    for row in rows:
+        property_id = row.property_id
+        property_name = row.property_name
+        rental_net = float(row.rental_net or 0.0)
+        expenses_total = float(row.expenses_total or 0.0)
+        net_after_expenses = rental_net - expenses_total
+
+        breakdown.append(
+            {
+                "property_id": property_id,
+                "property_name": property_name,
+                "rental_net": round(rental_net, 2),
+                "expenses_total": round(expenses_total, 2),
+                "net_after_expenses": round(net_after_expenses, 2),
+            }
+        )
+
+    return breakdown
+
+
+def calculate_tax_summary(db: Session, user_id: int, tax_year: int) -> Dict[str, Any]:
+    """
+    Main engine entrypoint used by the FastAPI endpoint.
+
+    This function:
+      1. Pulls components (employment, rental, business, RRSP, TFSA, credits)
+      2. Computes CRA-style bracket tax (federal + Alberta, simplified)
+      3. Builds a per-property breakdown
+      4. Inserts a JSON snapshot into tax_calculations
+    """
+
+    components = _compute_components(db, user_id, tax_year)
+
+    employment_income = components["employment_income"]
+    rental_income_net = components["rental_income_net"]
+    business_income = components["business_income"]
+    rrsp_contributions = components["rrsp_contributions"]
+    eligible_credits_estimate = components["eligible_credits_estimate"]
+
+    gross_income = (employment_income or 0.0) + (rental_income_net or 0.0) + (business_income or 0.0)
+
+    # For now: taxable income = gross - RRSP
+    taxable_income_before_credits = max(0.0, gross_income - (rrsp_contributions or 0.0))
+
+    # Apply brackets
+    federal_tax_raw = _bracket_tax(taxable_income_before_credits, FEDERAL_BRACKETS_2024)
+    provincial_tax_raw = _bracket_tax(taxable_income_before_credits, ALBERTA_BRACKETS_2024)
+
+    # Subtract numeric "credits" estimate (very rough, can refine later)
+    total_tax_before_credits = federal_tax_raw + provincial_tax_raw
+    total_tax_after_credits = max(
+        0.0,
+        total_tax_before_credits - (eligible_credits_estimate or 0.0),
+    )
+
+    # Simple proportional reduction of federal/provincial by credits
+    # just so they add up to total_tax_after_credits
+    if total_tax_before_credits > 0:
+        ratio = total_tax_after_credits / total_tax_before_credits
+        federal_tax = federal_tax_raw * ratio
+        provincial_tax = provincial_tax_raw * ratio
+    else:
+        federal_tax = 0.0
+        provincial_tax = 0.0
+
+    # For now, define "net income" as gross - RRSP (same as taxable before credits)
+    net_income = taxable_income_before_credits
+
+    # Property breakdown
+    property_breakdown = _compute_property_breakdown(db, user_id, tax_year)
+
+    result = {
+        "user_id": user_id,
+        "tax_year": tax_year,
+        "components": {
+            # Keep old keys so frontend doesn’t break
+            "employment_income": f"{employment_income:.1f}" if employment_income is not None else "0.0",
+            "rental_income_net": f"{rental_income_net:.1f}" if rental_income_net is not None else "0.0",
+            "business_income": f"{business_income:.2f}",
+            "rrsp_contributions": f"{rrsp_contributions:.1f}",
+            "tfsa_contributions": f"{components['tfsa_contributions']:.1f}",
+            "eligible_credits_estimate": f"{eligible_credits_estimate:.2f}",
+        },
+        "summary": {
+            "gross_income": f"{gross_income:.2f}",
+            "net_income": f"{net_income:.2f}",
+            "taxable_income": f"{taxable_income_before_credits:.2f}",
+            "federal_tax_estimate": f"{federal_tax:.4f}",
+            "provincial_tax_estimate": f"{provincial_tax:.4f}",
+            "total_tax_estimate": f"{total_tax_after_credits:.4f}",
+        },
+        "property_breakdown": property_breakdown,
+    }
+
+    # ---- Persist a snapshot in tax_calculations ----
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO tax_calculations (user_id, tax_year, result_json)
+                VALUES (:user_id, :tax_year, :result_json)
+                """
+            ),
+            {
+                "user_id": user_id,
+                "tax_year": tax_year,
+                "result_json": json.dumps(result),
+            },
+        )
+        db.commit()
+    except Exception:
+        # We don't want persistence failure to break the API response.
+        db.rollback()
+
+    return result

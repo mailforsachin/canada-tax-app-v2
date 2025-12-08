@@ -1,0 +1,322 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page">
+  <div class="page-header">
+    <h1>Summary</h1>
+  </div>
+
+  <section class="card mb-4">
+    <div class="card-body flex-row">
+      <div class="tax-year-select">
+        <label for="tax-year">Tax year</label>
+        <select id="tax-year">
+          {% set y = tax_year or 2025 %}
+          {% for year in range(y-2, y+3) %}
+          <option value="{{ year }}" {% if year == y %}selected{% endif %}>{{ year }}</option>
+          {% endfor %}
+        </select>
+        <button id="view-year-btn" type="button">View year</button>
+      </div>
+
+      <div class="actions">
+        <button id="run-btn" class="primary" type="button">
+          Run tax from uploads (<span id="run-btn-year">{{ tax_year or 2025 }}</span>)
+        </button>
+        <button id="download-btn" class="secondary" type="button">
+          Download year summary (<span id="download-btn-year">{{ tax_year or 2025 }}</span>)
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <section id="no-summary-banner" class="card card-warning">
+    <div class="card-body">
+      <p>
+        No tax calculation found yet for
+        <strong id="banner-year">{{ tax_year or 2025 }}</strong>.
+        Upload your CSVs and click
+        <strong>Run tax from uploads</strong> to generate a summary.
+      </p>
+    </div>
+  </section>
+
+  <section id="summary-section" class="card mb-4" style="display:none;">
+    <div class="card-body summary-grid">
+      <div class="summary-column">
+        <h2>Income Components</h2>
+        <dl>
+          <div class="row">
+            <dt>Employment income</dt>
+            <dd id="employment-income">$0.00</dd>
+          </div>
+          <div class="row">
+            <dt>Rental gross</dt>
+            <dd id="rental-gross">$0.00</dd>
+          </div>
+          <div class="row">
+            <dt>Rental expenses</dt>
+            <dd id="rental-expenses">$0.00</dd>
+          </div>
+          <div class="row">
+            <dt>Rental net</dt>
+            <dd id="rental-net">$0.00</dd>
+          </div>
+          <div class="row total">
+            <dt>Taxable income (preview)</dt>
+            <dd id="taxable-income">$0.00</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="summary-column">
+        <h2>Tax Breakdown</h2>
+        <dl>
+          <div class="row">
+            <dt>Federal tax (est.)</dt>
+            <dd id="federal-tax">$0.00</dd>
+          </div>
+          <div class="row">
+            <dt>Provincial tax (est.)</dt>
+            <dd id="provincial-tax">$0.00</dd>
+          </div>
+          <div class="row total">
+            <dt>Total tax (est.)</dt>
+            <dd id="total-tax">$0.00</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="summary-column effective-rate">
+        <h2>Effective Rate</h2>
+        <div class="rate" id="effective-rate">0.00%</div>
+        <p class="muted">Total tax ÷ taxable income</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-body">
+      <div class="debug-header">
+        <h2>Raw JSON (debug)</h2>
+        <button id="toggle-json" type="button" class="secondary small">Hide</button>
+      </div>
+      <pre id="json-debug" class="json-debug">{}</pre>
+    </div>
+  </section>
+</div>
+
+<style>
+  .page { max-width: 1100px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+  .page-header h1 { font-size: 1.6rem; margin-bottom: 1rem; }
+  .card { background: #ffffff; border-radius: 0.75rem; box-shadow: 0 1px 4px rgba(15,23,42,0.08); margin-bottom: 1.25rem; }
+  .card-body { padding: 1.25rem 1.5rem; }
+  .flex-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+  .tax-year-select label { display:block; font-size: 0.85rem; margin-bottom: 0.25rem; color:#475569; }
+  .tax-year-select select { padding: 0.35rem 0.75rem; border-radius: 0.5rem; border: 1px solid #cbd5f5; }
+  .tax-year-select button { margin-left: 0.5rem; }
+  .actions { display:flex; flex-wrap: wrap; gap: 0.75rem; }
+  button.primary, button.secondary {
+    border-radius: 999px;
+    padding: 0.55rem 1.25rem;
+    font-size: 0.95rem;
+    border: none;
+    cursor: pointer;
+  }
+  button.primary { background: #2563eb; color:#fff; }
+  button.primary:disabled { opacity: 0.6; cursor: default; }
+  button.secondary { background:#e5e7eb; color:#111827; }
+  button.secondary.small { padding: 0.25rem 0.75rem; font-size: 0.8rem; }
+  .card-warning { background:#fef3c7; border:1px solid #facc15; }
+  .summary-grid { display:grid; grid-template-columns: 2fr 2fr 1.2fr; gap:1.5rem; align-items:flex-start; }
+  .summary-column h2 { font-size: 1.05rem; margin-bottom: 0.75rem; }
+  .summary-column dl { margin:0; }
+  .summary-column .row { display:flex; justify-content:space-between; margin-bottom:0.35rem; font-size:0.95rem; }
+  .summary-column .row.total dt,
+  .summary-column .row.total dd { font-weight:600; }
+  .summary-column dt { color:#475569; }
+  .summary-column dd { color:#0f172a; }
+  .effective-rate .rate { font-size:2rem; font-weight:700; margin-bottom:0.35rem; }
+  .muted { font-size:0.8rem; color:#6b7280; }
+  .json-debug {
+    background:#020617;
+    color:#e5e7eb;
+    font-size:0.8rem;
+    padding:1rem;
+    border-radius:0.5rem;
+    max-height:320px;
+    overflow:auto;
+  }
+  .debug-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:0.5rem; }
+  @media (max-width: 900px) {
+    .summary-grid { grid-template-columns: 1fr; }
+  }
+</style>
+
+<script>
+(function() {
+  // TEMP: hard-code user id 2 so UI matches your uploads
+  const USER_ID = 2;
+
+  const taxYearSelect = document.getElementById("tax-year");
+  const viewYearBtn = document.getElementById("view-year-btn");
+  const runBtn = document.getElementById("run-btn");
+  const runBtnYear = document.getElementById("run-btn-year");
+  const downloadBtn = document.getElementById("download-btn");
+  const downloadBtnYear = document.getElementById("download-btn-year");
+  const banner = document.getElementById("no-summary-banner");
+  const bannerYear = document.getElementById("banner-year");
+  const summarySection = document.getElementById("summary-section");
+  const jsonDebug = document.getElementById("json-debug");
+  const toggleJsonBtn = document.getElementById("toggle-json");
+
+  const $ = (id) => document.getElementById(id);
+
+  const fields = {
+    employment_income_total: $("employment-income"),
+    rental_gross_total: $("rental-gross"),
+    rental_expenses_total: $("rental-expenses"),
+    rental_net_total: $("rental-net"),
+    taxable_income: $("taxable-income"),
+    federal_tax_estimate: $("federal-tax"),
+    provincial_tax_estimate: $("provincial-tax"),
+    total_tax_estimate: $("total-tax"),
+    effective_rate: $("effective-rate"),
+  };
+
+  function fmtCurrency(num) {
+    if (num === null || num === undefined || isNaN(num)) return "$0.00";
+    return Number(num).toLocaleString("en-CA", { style: "currency", currency: "CAD" });
+  }
+
+  function fmtPercent(num) {
+    if (!num || isNaN(num)) return "0.00%";
+    return (Number(num) * 100).toFixed(2) + "%";
+  }
+
+  function currentTaxYear() {
+    return parseInt(taxYearSelect.value || "{{ tax_year or 2025 }}", 10);
+  }
+
+  function updateYearLabels(year) {
+    runBtnYear.textContent = year;
+    downloadBtnYear.textContent = year;
+    bannerYear.textContent = year;
+  }
+
+  function renderSummary(summary) {
+    if (!summary || !summary.aggregates) {
+      banner.style.display = "";
+      summarySection.style.display = "none";
+      return;
+    }
+
+    const ag = summary.aggregates;
+
+    fields.employment_income_total.textContent = fmtCurrency(ag.employment_income_total);
+    fields.rental_gross_total.textContent = fmtCurrency(ag.rental_gross_total);
+    fields.rental_expenses_total.textContent = fmtCurrency(ag.rental_expenses_total);
+    fields.rental_net_total.textContent = fmtCurrency(ag.rental_net_total);
+    fields.taxable_income.textContent = fmtCurrency(ag.taxable_income);
+    fields.federal_tax_estimate.textContent = fmtCurrency(ag.federal_tax_estimate);
+    fields.provincial_tax_estimate.textContent = fmtCurrency(ag.provincial_tax_estimate);
+    fields.total_tax_estimate.textContent = fmtCurrency(ag.total_tax_estimate);
+
+    let eff = 0;
+    if (ag.taxable_income && ag.total_tax_estimate) {
+      eff = ag.total_tax_estimate / ag.taxable_income;
+    }
+    fields.effective_rate.textContent = fmtPercent(eff);
+
+    banner.style.display = "none";
+    summarySection.style.display = "";
+  }
+
+  async function fetchSummaryForYear(year) {
+    const url = `/api/v2/tax/year-summary?user_id=${encodeURIComponent(USER_ID)}&tax_year=${encodeURIComponent(year)}`;
+    jsonDebug.textContent = `GET ${url}\n\n(loading...)`;
+
+    try {
+      const resp = await fetch(url, { headers: { "Accept": "application/json" }});
+      if (resp.status === 404) {
+        jsonDebug.textContent = `GET ${url}\n\n404 Not Found`;
+        renderSummary(null);
+        return;
+      }
+      if (!resp.ok) {
+        jsonDebug.textContent = `GET ${url}\n\nHTTP ${resp.status}`;
+        renderSummary(null);
+        return;
+      }
+      const data = await resp.json();
+      jsonDebug.textContent = JSON.stringify(data, null, 2);
+      renderSummary(data);
+    } catch (err) {
+      jsonDebug.textContent = `Error loading summary: ${err}`;
+      renderSummary(null);
+    }
+  }
+
+  async function runFromUploads() {
+    const year = currentTaxYear();
+    const url = `/api/v2/tax/run-from-uploads?user_id=${encodeURIComponent(USER_ID)}&tax_year=${encodeURIComponent(year)}`;
+
+    runBtn.disabled = true;
+    runBtn.textContent = "Running…";
+
+    try {
+      const resp = await fetch(url, { method: "POST" });
+      jsonDebug.textContent = `POST ${url}\n\nHTTP ${resp.status}`;
+      await fetchSummaryForYear(year);
+    } catch (err) {
+      jsonDebug.textContent = `Error running tax from uploads: ${err}`;
+    } finally {
+      runBtn.disabled = false;
+      runBtn.textContent = `Run tax from uploads (${year})`;
+    }
+  }
+
+  function updateDownloadLink(year) {
+    const url = `/api/v2/tax/year-summary/download?user_id=${encodeURIComponent(USER_ID)}&tax_year=${encodeURIComponent(year)}`;
+    downloadBtn.onclick = () => { window.location.href = url; };
+  }
+
+  // ----- Event wiring -----
+  viewYearBtn.addEventListener("click", () => {
+    const year = currentTaxYear();
+    updateYearLabels(year);
+    updateDownloadLink(year);
+    fetchSummaryForYear(year);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tax_year", String(year));
+    window.history.replaceState({}, "", url.toString());
+  });
+
+  taxYearSelect.addEventListener("change", () => {
+    const year = currentTaxYear();
+    updateYearLabels(year);
+    updateDownloadLink(year);
+  });
+
+  runBtn.addEventListener("click", () => {
+    runFromUploads();
+  });
+
+  toggleJsonBtn.addEventListener("click", () => {
+    if (jsonDebug.style.display === "none") {
+      jsonDebug.style.display = "";
+      toggleJsonBtn.textContent = "Hide";
+    } else {
+      jsonDebug.style.display = "none";
+      toggleJsonBtn.textContent = "Show";
+    }
+  });
+
+  // Initial load
+  const initialYear = currentTaxYear();
+  updateYearLabels(initialYear);
+  updateDownloadLink(initialYear);
+  fetchSummaryForYear(initialYear);
+})();
+</script>
+{% endblock %}

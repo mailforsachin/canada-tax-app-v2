@@ -1,0 +1,68 @@
+from typing import Any, Dict
+from contextlib import contextmanager
+
+from app.db.session import SessionLocal
+from app.services import upload_service
+
+
+@contextmanager
+def get_db_session():
+    """Simple context manager around SessionLocal so we always close the DB."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def process_uploaded_csv(
+    user_id: int,
+    tax_year: int,
+    upload_type: str,
+    upload_file: Any,
+) -> Dict[str, Any]:
+    """
+    Adapter used by /api/v2/uploads/{upload_type}?tax_year=YYYY
+
+    Delegates to the existing app.services.upload_service.process_upload,
+    which already knows how to handle rental / employment / expenses CSVs.
+    """
+    # upload_file is a fastapi.UploadFile. Read its bytes synchronously from upload_file.file
+    # (UploadFile.file is a file-like SpooledTemporaryFile provided by Starlette/FastAPI).
+    filename = getattr(upload_file, "filename", "upload.csv")
+    file_bytes = None
+    if hasattr(upload_file, "file") and getattr(upload_file, "file") is not None:
+        try:
+            upload_file.file.seek(0)
+        except Exception:
+            pass
+        file_bytes = upload_file.file.read()
+    else:
+        # fallback: try reading attribute 'read' if it's provided synchronously (rare)
+        read_attr = getattr(upload_file, "read", None)
+        if callable(read_attr):
+            try:
+                file_bytes = read_attr()
+            except TypeError:
+                # if read() is async, we cannot await here; raise a clear error
+                raise RuntimeError("upload_file.read() is async — adapt adapter to async or read before calling service.")
+    if file_bytes is None:
+        raise RuntimeError("Failed to read uploaded file bytes from UploadFile")
+
+    with get_db_session() as db:
+        upload_id, rows_inserted = upload_service.process_upload(
+            db=db,
+            user_id=user_id,
+            tax_year=tax_year,
+            upload_type=upload_type,
+            filename=filename,
+            file_bytes=file_bytes,
+        )
+
+    return {
+        "upload_id": upload_id,
+        "rows_inserted": rows_inserted,
+        "user_id": user_id,
+        "tax_year": tax_year,
+        "upload_type": upload_type,
+    }

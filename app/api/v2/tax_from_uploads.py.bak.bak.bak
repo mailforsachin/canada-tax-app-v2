@@ -1,0 +1,29 @@
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db
+from app.services.tax_from_uploads import run_tax_from_uploads
+
+router = APIRouter()
+
+
+@router.post("/tax/run-from-uploads")
+def tax_run_from_uploads(
+    tax_year: int = Query(..., ge=2000, le=2100),
+    user_id: int = Query(..., ge=1),
+    db: Session = Depends(get_db),
+):
+    """
+    Example:
+      POST /api/v2/tax/run-from-uploads?tax_year=2025&user_id=2
+    """
+    try:
+        result = run_tax_from_uploads(
+            db,
+            user_id=user_id,
+            tax_year=tax_year,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Tax run failed: {e}")
+
+    return result

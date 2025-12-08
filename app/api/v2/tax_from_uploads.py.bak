@@ -1,0 +1,63 @@
+from fastapi import APIRouter, Depends, HTTPException
+from typing import Any
+import logging
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+# Robustly try to import get_current_user from common locations.
+# If none exist, define a placeholder that raises at runtime with a clear message.
+try:
+    # most common: project places auth in app.core.auth
+    from app.core.auth import get_current_user  # type: ignore
+    print("imported get_current_user from app.core.auth")
+except Exception:
+    try:
+        from app.auth import get_current_user  # type: ignore
+        print("imported get_current_user from app.auth")
+    except Exception:
+        try:
+            from core.auth import get_current_user  # type: ignore
+            print("imported get_current_user from core.auth")
+        except Exception:
+            try:
+                from authentication import get_current_user  # type: ignore
+                print("imported get_current_user from authentication")
+            except Exception:
+                # fallback: define a placeholder that will raise a helpful error when used
+                def get_current_user():
+                    raise RuntimeError(
+                        "get_current_user dependency not found. Please locate your auth dependency "
+                        "and either create a small shim at app/core/auth.py or update this file's import."
+                    )
+
+# For safety avoid importing a concrete User model; accept Any for the dependency.
+# Attempt to call the project's tax runner service. Adapt the function name if your project uses a different function.
+try:
+    from app.services.tax_runner import run_tax_for_user  # type: ignore
+except Exception:
+    # Provide a clear stub if service import fails
+    def run_tax_for_user(user_id: int, tax_year: int):
+        raise RuntimeError(
+            "run_tax_for_user not found. Please ensure app.services.tax_runner.run_tax_for_user exists."
+        )
+
+@router.post("/api/v2/tax/run-from-uploads")
+def run_from_uploads(tax_year: int, current_user: Any = Depends(get_current_user)):
+    """
+    Run tax using uploaded CSVs for the logged-in user.
+    This route intentionally does NOT accept user_id in the querystring — it uses the authenticated user.
+    """
+    # Defensive: ensure current_user has an id
+    try:
+        user_id = getattr(current_user, "id", None) or current_user.get("id") if isinstance(current_user, dict) else None
+    except Exception:
+        user_id = None
+
+    if not user_id:
+        log.error("run-from-uploads called but current_user has no id: %r", current_user)
+        raise HTTPException(status_code=401, detail="Authenticated user not found (current_user has no id)")
+
+    log.info("run-from-uploads called by user_id=%s tax_year=%s", user_id, tax_year)
+    # Delegate to existing service
+    return run_tax_for_user(user_id=user_id, tax_year=tax_year)

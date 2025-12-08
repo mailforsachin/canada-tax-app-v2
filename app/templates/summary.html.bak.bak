@@ -1,0 +1,367 @@
+{% extends "base.html" %}
+
+{% block title %}Tax year summary – Canada Tax App v2{% endblock %}
+
+{% block content %}
+<main class="page" id="summary-page"
+      data-user-id="{{ user_id }}"
+      data-tax-year="{{ tax_year }}">
+
+  <section class="page-header page-header--simple">
+    <h1>Tax year summary</h1>
+    <div class="page-header__meta">
+      <div class="page-header__meta-item">
+        <span class="label">Tax year</span>
+        <span class="value">{{ tax_year }}</span>
+      </div>
+      <div class="page-header__meta-item">
+        <span class="label">User ID</span>
+        <span class="value">{{ user_id }}</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Run section -->
+  <section class="card">
+    <div class="card-body">
+      <p class="lead">
+        This page shows a high-level digest of your employment, rental, and estimated tax figures for the selected year.
+      </p>
+      <form id="run-form" class="inline-form">
+        <button type="submit" id="run-button" class="primary">
+          <span id="run-button-label">Run tax from uploads ({{ tax_year }})</span>
+        </button>
+        <span class="help-text" id="run-status" aria-live="polite"></span>
+      </form>
+      <p class="help-text">
+        Make sure you have uploaded your <strong>Employment</strong>, <strong>Rental</strong>, and
+        <strong>Expenses</strong> CSVs on the <a href="/uploads?tax_year={{ tax_year }}">Uploads</a> page.
+      </p>
+    </div>
+  </section>
+
+  <!-- CRA annotated summary panel -->
+  <section class="card card--highlight" id="summary-panel" style="display:none;">
+    <div class="card-header">
+      <h2>CRA line-based summary</h2>
+    </div>
+    <div class="card-body">
+      <p class="help-text">
+        The rows below show key amounts with their approximate CRA line references. This is an estimate and not a substitute
+        for official CRA forms.
+      </p>
+
+      <table class="metric-table" id="cra-metric-table">
+        <thead>
+          <tr>
+            <th>Item (CRA line / slip box)</th>
+            <th class="numeric">Amount (CAD)</th>
+          </tr>
+        </thead>
+        <tbody id="cra-metric-rows">
+          <!-- Populated by JavaScript -->
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Raw technical debug (collapsed) -->
+  <section class="card" id="debug-panel" style="display:none;">
+    <div class="card-header">
+      <h2>Debug JSON (developer view)</h2>
+    </div>
+    <div class="card-body">
+      <details>
+        <summary>Show raw JSON year-summary payload</summary>
+        <pre id="raw-json" class="code-block"></pre>
+      </details>
+    </div>
+  </section>
+
+
+  <!-- CRA line-code summary (populated via JS) -->
+  <section class="card cra-lines mt-6" id="cra-lines-card">
+    <h2>CRA line-code view</h2>
+    <p class="muted">
+      These amounts are mapped to a few key CRA tax return lines (approximate, for planning only).
+    </p>
+    <table class="cra-table">
+      <thead>
+        <tr>
+          <th>Line</th>
+          <th>Description</th>
+          <th style="text-align:right;">Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>10100</code></td>
+          <td>Employment income (CRA line 10100)</td>
+          <td style="text-align:right;" id="cra-10100-amount">—</td>
+        </tr>
+        <tr>
+          <td><code>12600</code></td>
+          <td>Rental income (net)</td>
+          <td style="text-align:right;" id="cra-12600-amount">—</td>
+        </tr>
+        <tr>
+          <td><code>15000</code></td>
+          <td>Total income (approx. taxable)</td>
+          <td style="text-align:right;" id="cra-15000-amount">—</td>
+        </tr>
+        <tr>
+          <td><code>42000</code></td>
+          <td>Total federal tax (estimate)</td>
+          <td style="text-align:right;" id="cra-42000-amount">—</td>
+        </tr>
+        <tr>
+          <td><code>42800</code></td>
+          <td>Total provincial/territorial tax (estimate)</td>
+          <td style="text-align:right;" id="cra-42800-amount">—</td>
+        </tr>
+        <tr>
+          <td><code>43500</code></td>
+          <td>Total payable (estimate)</td>
+          <td style="text-align:right;" id="cra-43500-amount">—</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+
+</main>
+
+<script>
+(function() {
+  const root = document.getElementById("summary-page");
+  const userId = parseInt(root.dataset.userId, 10);
+  const taxYear = parseInt(root.dataset.taxYear, 10);
+
+  const runForm   = document.getElementById("run-form");
+  const runButton = document.getElementById("run-button");
+  const runLabel  = document.getElementById("run-button-label");
+  const runStatus = document.getElementById("run-status");
+
+  const summaryPanel  = document.getElementById("summary-panel");
+  const debugPanel    = document.getElementById("debug-panel");
+  const rawJsonEl     = document.getElementById("raw-json");
+  const rowsContainer = document.getElementById("cra-metric-rows");
+
+  // Mapping internal keys → CRA labels + order
+  const CRA_ORDER = [
+    "employment_income_total",
+    "employment_tax_deducted_total",
+    "rental_gross_total",
+    "rental_expenses_total",
+    "rental_net_total",
+    "taxable_income",
+    "federal_tax_estimate",
+    "provincial_tax_estimate",
+    "total_tax_estimate"
+  ];
+
+  const CRA_LABELS = {
+    employment_income_total: {
+      label: "Employment income (CRA line 10100)",
+      cra: "Line 10100 (T4 box 14)"
+    },
+    employment_tax_deducted_total: {
+      label: "Income tax deducted on employment",
+      cra: "Line 43700 (T4 box 22)"
+    },
+    rental_gross_total: {
+      label: "Gross rental income",
+      cra: "T776 – gross rents"
+    },
+    rental_expenses_total: {
+      label: "Rental expenses",
+      cra: "T776 – total expenses"
+    },
+    rental_net_total: {
+      label: "Net rental income",
+      cra: "T776 line 9946"
+    },
+    taxable_income: {
+      label: "Taxable income",
+      cra: "Line 26000"
+    },
+    federal_tax_estimate: {
+      label: "Estimated federal tax",
+      cra: "Line 42000 (approx.)"
+    },
+    provincial_tax_estimate: {
+      label: "Estimated provincial/territorial tax",
+      cra: "Line 42800 (approx.)"
+    },
+    total_tax_estimate: {
+      label: "Total tax estimate",
+      cra: "Line 43500 (approx.)"
+    }
+  };
+
+  function formatMoney(value) {
+    if (value === null || value === undefined || isNaN(value)) return "-";
+    const n = Number(value);
+    return n.toLocaleString("en-CA", {
+      style: "currency",
+      currency: "CAD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+  }
+
+  function setRunning(isRunning) {
+    if (!runButton) return;
+    runButton.disabled = isRunning;
+    if (isRunning) {
+      runLabel.textContent = "Running…";
+      runStatus.textContent = "Calculating year summary from uploaded CSVs…";
+    } else {
+      runLabel.textContent = `Run tax from uploads (${taxYear})`;
+      runStatus.textContent = "";
+    }
+  }
+
+  function renderSummary(payload) {
+    // Your API currently returns:
+    // { user_id, tax_year, aggregates: { user_id, tax_year, aggregates: { ...numbers } } }
+    let aggregates = {};
+    if (payload && payload.aggregates && payload.aggregates.aggregates) {
+      aggregates = payload.aggregates.aggregates;
+    } else if (payload && payload.aggregates) {
+      aggregates = payload.aggregates;
+    }
+
+    // Populate debug JSON
+    if (debugPanel && rawJsonEl) {
+      rawJsonEl.textContent = JSON.stringify(payload, null, 2);
+    }
+
+    // Clear existing rows
+    rowsContainer.innerHTML = "";
+
+    CRA_ORDER.forEach((key) => {
+      if (!(key in aggregates)) return;
+
+      const info = CRA_LABELS[key] || { label: key, cra: "" };
+      const tr = document.createElement("tr");
+
+      const labelTd = document.createElement("td");
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "metric-title";
+      titleSpan.textContent = info.label;
+
+      const craSpan = document.createElement("span");
+      craSpan.className = "metric-subtitle";
+      craSpan.textContent = info.cra ? info.cra : "";
+
+      labelTd.appendChild(titleSpan);
+      if (info.cra) {
+        labelTd.appendChild(document.createElement("br"));
+        labelTd.appendChild(craSpan);
+      }
+
+      const valueTd = document.createElement("td");
+      valueTd.className = "numeric";
+      valueTd.textContent = formatMoney(aggregates[key]);
+
+      tr.appendChild(labelTd);
+      tr.appendChild(valueTd);
+      rowsContainer.appendChild(tr);
+    });
+
+    summaryPanel.style.display = "block";
+  }
+
+  async function fetchSummaryOnly() {
+    const url = `/api/v2/tax/year-summary?user_id=${encodeURIComponent(userId)}&tax_year=${encodeURIComponent(taxYear)}`;
+    const res = await fetch(url, { method: "GET" });
+    if (!res.ok) {
+      throw new Error(`GET year-summary failed: ${res.status}`);
+    }
+    return await res.json();
+  }
+  function updateCraFromPayload(payload) {
+    try {
+      const craCard = document.getElementById("cra-lines-card");
+      if (!craCard) {
+        console.warn("CRA card not found; skipping CRA update.");
+        return;
+      }
+
+      // payload shape: { user_id, tax_year, aggregates: { ... } } OR just { ... }
+      const metrics = (payload && payload.aggregates) ? payload.aggregates : (payload || {});
+
+      function setAmount(id, value) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const num = Number(value || 0);
+        el.textContent = isNaN(num)
+          ? "—"
+          : "$" + num.toLocaleString("en-CA", {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            });
+      }
+
+      setAmount("cra-10100-amount", metrics.employment_income_total);
+      setAmount("cra-12600-amount", metrics.rental_net_total);
+      setAmount("cra-15000-amount", metrics.taxable_income);
+      setAmount("cra-42000-amount", metrics.federal_tax_estimate);
+      setAmount("cra-42800-amount", metrics.provincial_tax_estimate);
+      setAmount("cra-43500-amount", metrics.total_tax_estimate);
+    } catch (err) {
+      console.error("Failed to update CRA block from payload:", err);
+    }
+  }
+
+
+
+  async function runThenFetchSummary() {
+    setRunning(true);
+    try {
+      // 1) Trigger calculation
+      const runUrl = `/api/v2/tax/run-from-uploads?user_id=${encodeURIComponent(userId)}&tax_year=${encodeURIComponent(taxYear)}`;
+      const runRes = await fetch(runUrl, { method: "POST" });
+      if (!runRes.ok) {
+        throw new Error(`POST run-from-uploads failed: ${runRes.status}`);
+      }
+
+      // 2) Fetch year summary
+      const payload = await fetchSummaryOnly();
+      renderSummary(payload);
+      updateCraFromPayload(payload);
+      updateCraFromPayload(payload);
+      runStatus.textContent = "Summary updated from latest uploads.";
+    } catch (err) {
+      console.error(err);
+      runStatus.textContent = "Failed to run tax from uploads – check console logs or API response.";
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  // Handle form submit
+  if (runForm) {
+    runForm.addEventListener("submit", function(evt) {
+      evt.preventDefault();
+      runThenFetchSummary();
+    });
+  }
+
+  // Try to load an existing summary on first load (without re-running)
+  (async function initialLoad() {
+    try {
+      const payload = await fetchSummaryOnly();
+      renderSummary(payload);
+      updateCraFromPayload(payload);
+      runStatus.textContent = "Loaded latest saved summary.";
+    } catch (err) {
+      // It’s okay if there is no existing summary yet (404)
+      console.warn("No existing summary yet or failed to load.", err);
+    }
+  })();
+
+})();
+</script>
+{% endblock %}

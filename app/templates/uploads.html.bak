@@ -1,0 +1,495 @@
+{% extends "base.html" %}
+
+{% block title %}Uploads – Canada Tax App v2
+<script>
+(function() {
+  const root = document.getElementById("uploads-page");
+  if (!root) return;
+
+  const userId = parseInt(root.dataset.userId || "0", 10);
+  const taxYear = parseInt(root.dataset.taxYear || "0", 10);
+
+  const form = document.getElementById("cra-items-form");
+  const fileInput = document.getElementById("cra-items-file");
+  const statusEl = document.getElementById("cra-items-status");
+
+  if (!form || !fileInput || !statusEl) return;
+
+  form.addEventListener("submit", async function (evt) {
+    evt.preventDefault();
+    statusEl.textContent = "";
+
+    if (!fileInput.files || fileInput.files.length === 0) {
+      statusEl.textContent = "Please select a CSV file first.";
+      return;
+    }
+
+    const url = `/api/v2/uploads/other-cra-items?tax_year=${encodeURIComponent(taxYear)}`;
+    const formData = new FormData();
+    formData.append("file", fileInput.files[0]);
+
+    try {
+      const res = await fetch(url, { method: "POST", body: formData });
+      const text = await res.text();
+
+      try {
+        const payload = JSON.parse(text);
+        if (res.ok) {
+          const rows = payload.rows != null? payload.rows : 0;
+          statusEl.textContent = `Upload successful – ${rows} row(s) processed.`;
+        } else if (payload && payload.message) {
+          statusEl.textContent = "Upload completed, but server returned: " + JSON.stringify(payload);
+        } else {
+          statusEl.textContent = "Upload completed, but server returned unexpected response: " + text;
+        }
+      } catch (e) {
+        console.error(e);
+        statusEl.textContent = "Upload completed, but server returned non-JSON response: " + text;
+      }
+    } catch (err) {
+      console.error(err);
+      statusEl.textContent = "Upload failed (network or server error).";
+    }
+  });
+})();
+</script>
+
+{% endblock %}
+
+{% block content %}
+{% set year_options = [2021, 2022, 2023, 2024, 2025, 2026, 2027] %}
+<main class="page" id="uploads-page"
+      data-user-id="{{ user_id }}"
+      data-tax-year="{{ tax_year }}">
+
+  <section class="page-header page-header--simple">
+    <h1>Data uploads</h1>
+
+    <!-- Tax year selector for uploads -->
+    <form id="uploads-year-form" class="inline-form" method="get" action="/uploads">
+      <label for="uploads-tax-year">Tax year</label>
+      <select id="uploads-tax-year" name="tax_year">
+        {% for yr in year_options %}
+          <option value="{{ yr }}" {% if yr == tax_year %}selected{% endif %}>
+            {{ yr }}
+          </option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="secondary small">View year</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <div class="card-body">
+      <p class="lead">
+        Upload your CSV files for employment income, rental income, and property expenses for
+        <strong>{{ tax_year }}</strong>.
+      </p>
+      <p class="help-text">
+        Use the templates provided below. Each upload replaces previous data for this user and year
+        for that category (employment, rental, or expenses).
+      </p>
+    </div>
+  </section>
+
+  <!-- Employment income -->
+  <section class="card upload-section">
+    <div class="card-header">
+      <h2>Employment income</h2>
+      <a href="/static/templates/employment_template.csv" class="link-button small">
+        Download template
+      </a>
+    </div>
+    <div class="card-body">
+      <form id="employment-form"
+            method="post"
+            action="/api/v2/uploads/employment?tax_year={{?tax_year={{ tax_year }}"tax_year }}"
+            enctype="multipart/form-data"
+            class="upload-form">
+        <input type="hidden" name="user_id" value="{{ user_id }}">
+        <input type="hidden" name="tax_year" value="{{ tax_year }}">
+
+        <label class="file-label">
+          <span>Select CSV file</span>
+          <input type="file" name="file" accept=".csv" required>
+        </label>
+
+        <button type="submit" class="primary">
+          Upload employment CSV
+        </button>
+      </form>
+      <p id="employment-status" class="status-message" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <!-- Rental income -->
+  <section class="card upload-section">
+    <div class="card-header">
+      <h2>Rental income</h2>
+      <a href="/static/templates/rental_template.csv" class="link-button small">
+        Download template
+      </a>
+    </div>
+    <div class="card-body">
+      <form id="rental-form"
+            method="post"
+            action="/api/v2/uploads/rental?tax_year={{?tax_year={{ tax_year }}"tax_year }}"
+            enctype="multipart/form-data"
+            class="upload-form">
+        <input type="hidden" name="user_id" value="{{ user_id }}">
+        <input type="hidden" name="tax_year" value="{{ tax_year }}">
+
+        <label class="file-label">
+          <span>Select CSV file</span>
+          <input type="file" name="file" accept=".csv" required>
+        </label>
+
+        <button type="submit" class="primary">
+          Upload rental CSV
+        </button>
+      </form>
+      <p id="rental-status" class="status-message" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <!-- Property expenses -->
+
+  <div class="card mt-4">
+      <div class="card-body">
+        <h2 class="h5 mb-3">Property expenses</h2>
+        <p>Use the expenses template – categories must match the allowed list in the validator.</p>
+        <p>
+          <a href="{{ url_for('static', path='templates/expenses_template.csv') }}">
+            Download template
+          </a>
+        </p>
+                <form id="expenses-upload-form"
+              method="post"
+              enctype="multipart/form-data"
+              action="/api/v2/uploads/expenses?tax_year={{?tax_year={{ tax_year }}"tax_year }}">
+          <input type="hidden" name="user_id" value="{{ user_id }}">
+          <input type="hidden" name="tax_year" value="{{ tax_year }}">
+          <label for="expenses_file">Select CSV file</label>
+          <input type="file"
+                 class="form-control-file"
+                 name="file"
+                 id="expenses_file"
+                 accept=".csv">
+          <button type="submit" class="primary">
+            Upload expenses CSV
+          </button>
+        </form>
+        <div id="expenses-upload-result" class="mt-2 text-muted"></div>
+      </div>
+    </div>
+
+    <script>
+    (function() {
+      const form = document.getElementById("expenses-upload-form");
+      if (!form) return;
+      const result = document.getElementById("expenses-upload-result");
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const fileInput = document.getElementById("expenses_file");
+        if (!fileInput || !fileInput.files || !fileInput.files.length) {
+          result.textContent = "Please choose a CSV file first.";
+          return;
+        }
+
+        const formData = new FormData(form);
+        result.textContent = "Uploading expenses CSV...";
+
+        try {
+          const resp = await fetch(form.action, { method: "POST", body: formData });
+          const text = await resp.text();
+          let msg = text;
+          try {
+            const data = JSON.parse(text);
+            if (data.status === "ok" && data.rows !== undefined) {
+              msg = `Uploaded expenses successfully (${data.rows} row(s)). Now re-run tax to see them in summary.`;
+            } else if (data.message) {
+              msg = data.message;
+            } else {
+              msg = JSON.stringify(data);
+            }
+          } catch (_) {
+            // fall back to raw text
+          }
+          result.textContent = msg;
+        } catch (err) {
+          result.textContent = "Upload failed: " + err;
+        }
+      });
+    })();
+    </script>
+
+  <div class="card mt-4">
+    <div class="card-body">
+
+Other CRA line items (manual / planning)</h2>
+
+    <p>
+      Use this optional CSV to record extra CRA line-code amounts
+      (RRSP, credits, adjustments) for planning only.
+    </p>
+
+    <p>
+      <a href="{{ url_for('static', path='templates/cra_other_items_template.csv') }}">
+        Download template
+      </a>
+    </p>
+
+            <form id="other_cra_form" target="other_cra_target" id="cra-other-items-form" method="post"
+          action="/api/v2/uploads/other-cra-items?tax_year={{?tax_year={{ tax_year }}"tax_year }}"
+          enctype="multipart/form-data">
+      <div class="form-row">
+        <label for="cra-file">Select CSV file</label>
+        <input id="cra-file" name="file" type="file" id="cra_other_items_file" accept=".csv" required>
+        <button type="submit" class="btn btn-secondary">Upload CRA items CSV</button>
+      </div>
+      {% if cra_items_message %}
+      <p class="upload-status">{{ cra_items_message }}</p>
+      {% endif %}
+            <div id="other_cra_result" class="text-sm mt-1"></div>
+        </form>
+        <iframe name="other_cra_target" style="display:none;"></iframe>
+
+  <pre id="other-cra-items-result" class="upload-result"></pre>
+
+
+    <p class="muted">
+      Use this template to plan additional CRA lines that are not yet captured
+      by the three CSVs above (for example basic personal amount, spouse amount,
+      medical expenses, donations, etc.).
+    </p>
+    <p class="muted">
+      <strong>Note:</strong> This section is currently for planning only and is not yet
+      wired into the automatic tax calculation. We’ll integrate these items in a
+      future engine update.
+    </p>
+  </section>
+
+
+  <section class="card">
+    <div class="card-body">
+      <p class="help-text">
+    </div>
+  </div>
+
+        After uploading your CSVs, go to the
+        <a href="/app/summary?tax_year={{ tax_year }}">Summary</a>
+        page and click <strong>Run tax from uploads</strong> to generate a summary for this year.
+      </p>
+    </div>
+  </section>
+</main>
+
+<script>
+(function() {
+  function wireUpload(formId, statusId) {
+    const form = document.getElementById(formId);
+    const statusEl = document.getElementById(statusId);
+    if (!form || !statusEl) return;
+
+    const button = form.querySelector('button[type="submit"]');
+
+    form.addEventListener('submit', async function (evt) {
+      evt.preventDefault();
+
+      const fileInput = form.querySelector('input[type="file"]');
+      if (!fileInput || !fileInput.files || !fileInput.files.length) {
+        statusEl.textContent = "Please choose a CSV file before uploading.";
+        return;
+      }
+
+      const originalText = button? button.textContent : "";
+      if (button) {
+        button.disabled = true;
+        button.textContent = "Uploading…";
+      }
+      statusEl.textContent = "";
+
+      try {
+        const res = await fetch(form.action, {
+          method: "POST",
+          body: new FormData(form)
+        });
+
+        const text = await res.text();
+        let msg;
+
+        try {
+          const json = JSON.parse(text);
+          if (json.status === "ok") {
+            if (json.rows !== undefined) {
+              msg = `Upload successful – ${json.rows} row(s) processed.`;
+            } else {
+              msg = "Upload successful.";
+            }
+          } else {
+            msg = `Upload completed, but server returned: ${text}`;
+          }
+        } catch (e) {
+          // Not JSON
+          msg = res.ok? "Upload completed." : `Upload failed (${res.status})`;
+        }
+
+        statusEl.textContent = msg;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = "Upload failed – network or server error.";
+      } finally {
+        if (button) {
+          button.disabled = false;
+          button.textContent = originalText;
+        }
+      }
+    });
+  }
+
+  wireUpload("employment-form", "employment-status");
+  wireUpload("rental-form", "rental-status");
+  wireUpload("expenses-form", "expenses-status");
+})();
+</script>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var form = document.getElementById('other_cra_form');
+  var result = document.getElementById('other_cra_result');
+  if (!form || !result) return;
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    result.textContent = 'Uploading CRA items...';
+    var formData = new FormData(form);
+
+    fetch(form.action, {
+      method: 'POST',
+      body: formData,
+      credentials: 'same-origin'
+    })
+    .then(function (resp) {
+      return resp.json().catch(function () { return null; }).then(function (data) {
+        return { resp: resp, data: data || {} };
+      });
+    })
+    .then(function (out) {
+      var resp = out.resp;
+      var data = out.data;
+
+      if (!resp.ok) {
+        result.textContent = 'Upload failed (' + resp.status + ').';
+        return;
+      }
+
+      if (data.status === 'ok') {
+        var rows = (typeof data.rows !== 'undefined')? data.rows : '';
+        var rowsText = rows !== ''? ' (' + rows + ' row(s))' : '';
+        result.textContent = 'Uploaded CRA items successfully' + rowsText + '. Now re-run tax to see them in summary.';
+      } else if (data.message) {
+        result.textContent = data.message;
+      } else {
+        result.textContent = 'Upload complete. Now re-run tax to include CRA items.';
+      }
+    })
+    .catch(function (err) {
+      result.textContent = 'Upload error: ' + err;
+    });
+  });
+});
+</script>
+
+{% endblock %}
+
+
+<script>
+(function () {
+  const root = document.getElementById("uploads-page");
+  if (!root) return;
+
+  const userId = parseInt(root.dataset.userId, 10);
+  const taxYear = parseInt(root.dataset.taxYear, 10);
+
+  const form = document.getElementById("other-cra-items-form");
+  if (!form) return;
+
+  const fileInput = document.getElementById("other-cra-items-file");
+  const statusEl = document.getElementById("other-cra-items-status");
+  const submitBtn = document.getElementById("other-cra-items-submit");
+
+  form.addEventListener("submit", async function (evt) {
+    evt.preventDefault();
+
+    if (!fileInput.files || !fileInput.files.length) {
+      statusEl.textContent = "Please choose a CSV file first.";
+      return;
+    }
+
+    const file = fileInput.files[0];
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const url = `/api/v2/uploads/other-cra-items?tax_year=${taxYear}`;
+
+    submitBtn.disabled = true;
+    statusEl.textContent = "Uploading…";
+
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        body: formData
+      });
+
+      const data = await resp.json().catch(() => ({}));
+
+      if (!resp.ok) {
+        const msg = (data && data.message)? data.message : "Upload failed.";
+        statusEl.textContent = `Upload failed: ${msg}`;
+        console.error("Other CRA upload error:", data);
+        return;
+      }
+
+      if (data && data.message) {
+        statusEl.textContent = data.message;
+      } else {
+        statusEl.textContent = "Upload completed.";
+      }
+    } catch (err) {
+      console.error("Other CRA upload exception:", err);
+      statusEl.textContent = "Upload failed due to network or server error.";
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+})();
+</script>
+
+<script>
+(function() {
+  const form = document.getElementById("cra-other-items-form");
+  if (!form) return;
+  const fileInput = document.getElementById("cra_other_items_file");
+  const resultEl = document.getElementById("other-cra-items-result");
+  if (!fileInput || !resultEl) return;
+
+  form.addEventListener("submit", async function(e) {
+    e.preventDefault();
+    if (!fileInput.files.length) {
+      resultEl.textContent = "Please select a file before uploading.";
+      return;
+    }
+    const data = new FormData();
+    data.append("file", fileInput.files[0]);
+    resultEl.textContent = "Uploading...";
+    try {
+      const resp = await fetch(form.action, { method: "POST", body: data });
+      const text = await resp.text();
+      resultEl.textContent = "Upload completed, server returned: " + text;
+    } catch (err) {
+      resultEl.textContent = "Upload failed: " + err;
+    }
+  });
+})();
+</script>

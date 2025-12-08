@@ -1,0 +1,97 @@
+from typing import Any, Dict
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
+
+# Project services (year-summary provider)
+from app.services.year_summary import (
+    get_year_summary,
+    year_summary_to_csv,
+    NoCalculationFound,
+)
+
+# Robust import attempts for get_current_user dependency
+try:
+    from app.core.auth import get_current_user  # preferred location
+except Exception:
+    try:
+        from app.auth import get_current_user  # alternative
+    except Exception:
+        def get_current_user():
+            """Fallback stub used when the real auth dependency is missing.
+            This raises at runtime so the developer notices quickly.
+            """
+            raise RuntimeError(
+                "get_current_user dependency not found. Create app/core/auth.py "
+                "exporting get_current_user or fix imports."
+            )
+
+router = APIRouter(prefix="/api/v2/tax", tags=["tax-year-summary"])
+
+
+@router.get("/year-summary")
+def get_year_summary_endpoint(
+    current_user: Any = Depends(get_current_user),
+    tax_year: int = Query(..., ge=2000),
+) -> Dict[str, Any]:
+    """
+    Return a JSON year summary for the authenticated user and tax_year.
+    """
+    # derive user_id from authenticated user
+    try:
+        user_id = getattr(current_user, "id", None)
+        if user_id is None and isinstance(current_user, dict):
+            user_id = current_user.get("id")
+    except Exception:
+        user_id = None
+
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authenticated user not found")
+
+    try:
+        summary = get_year_summary(user_id=user_id, tax_year=tax_year)
+    except NoCalculationFound:
+        raise HTTPException(status_code=404, detail="No calculation found")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to build year summary: {exc}")
+
+    # If the service returned nested aggregates, unwrap them
+    aggregates = getattr(summary, "aggregates", None)
+    if isinstance(aggregates, dict) and "aggregates" in aggregates and isinstance(aggregates["aggregates"], dict):
+        aggregates = aggregates["aggregates"]
+
+    return {
+        "user_id": getattr(summary, "user_id", user_id),
+        "tax_year": getattr(summary, "tax_year", tax_year),
+        "aggregates": aggregates,
+    }
+
+
+@router.get("/year-summary/download")
+def download_year_summary_endpoint(
+    current_user: Any = Depends(get_current_user),
+    tax_year: int = Query(..., ge=2000),
+):
+    """
+    Download the same year summary as CSV.
+    """
+    try:
+        user_id = getattr(current_user, "id", None)
+        if user_id is None and isinstance(current_user, dict):
+            user_id = current_user.get("id")
+    except Exception:
+        user_id = None
+
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authenticated user not found")
+
+    try:
+        summary = get_year_summary(user_id=user_id, tax_year=tax_year)
+        csv_content = year_summary_to_csv(summary)
+    except NoCalculationFound:
+        raise HTTPException(status_code=404, detail="No calculation found")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to build year summary CSV: {exc}")
+
+    filename = f"tax_year_summary_{user_id}_{tax_year}.csv"
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    return Response(content=csv_content, media_type="text/csv", headers=headers)

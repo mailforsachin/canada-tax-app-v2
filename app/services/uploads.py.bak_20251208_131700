@@ -1,0 +1,81 @@
+from typing import Any, Dict
+from contextlib import contextmanager
+
+from app.db.session import SessionLocal
+from app.services import upload_service
+
+
+@contextmanager
+def get_db_session():
+    """Simple context manager around SessionLocal so we always close the DB."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+
+def process_uploaded_csv(
+    user_id: int,
+    tax_year: int,
+    upload_type: str,
+    upload_file: Any,
+) -> Dict[str, Any]:
+    """
+    Adapter used by /api/v2/uploads/{upload_type}?tax_year=YYYY
+
+    Delegates to app.services.upload_service.process_upload.
+
+    Compatibility: the underlying service may return either:
+      - (upload_id, rows_inserted) tuple  OR
+      - dict like {"ok": True/False, "upload_id":..., "rows_inserted":..., "error": "..."}
+    This adapter normalizes both shapes and returns a consistent response.
+    """
+    with get_db_session() as db:
+        res = upload_service.process_upload(
+            upload_type=upload_type,
+            file=upload_file,
+            user_id=user_id,
+            tax_year=tax_year,
+            db=db,
+        )
+
+    # normalize possible return shapes
+    upload_id = None
+    rows_inserted = 0
+    error = None
+
+    # case A: tuple/list (upload_id, rows_inserted)
+    if isinstance(res, (list, tuple)) and len(res) >= 2:
+        upload_id, rows_inserted = res[0], res[1]
+    # case B: dict return
+    elif isinstance(res, dict):
+        # success flag may be "ok" boolean
+        if res.get("ok") is True:
+            upload_id = res.get("upload_id") or res.get("id")
+            rows_inserted = res.get("rows_inserted") or res.get("rows") or 0
+        else:
+            # error case: capture error message
+            error = res.get("error") or res.get("msg") or "unknown error"
+            # still try to pull ids if provided
+            upload_id = res.get("upload_id") or res.get("id")
+            rows_inserted = res.get("rows_inserted") or res.get("rows") or 0
+    # case C: otherwise try to coerce ints if possible
+    else:
+        try:
+            # if res is an int -> upload_id
+            upload_id = int(res)
+        except Exception:
+            error = f"unexpected upload service response: {type(res).__name__}"
+
+    out = {
+        "upload_id": upload_id,
+        "rows_inserted": rows_inserted,
+        "user_id": user_id,
+        "tax_year": tax_year,
+        "upload_type": upload_type,
+    }
+    if error:
+        out["error"] = str(error)
+    return out

@@ -1,0 +1,158 @@
+# uploads.py - API routes for CSV uploads (v2) with header validation
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, status
+from app.core.auth import get_current_user
+from app.db.session import get_db
+from sqlalchemy.orm import Session
+from app.services import upload_service
+
+import io
+import csv
+from typing import Iterable, Set
+
+router = APIRouter(prefix="/api/v2/uploads", tags=["uploads"])
+
+# helper to ensure we always use logged in user.id
+def _get_user_id(current_user):
+    # current_user may be a SQLAlchemy model or a dict depending on shim
+    if hasattr(current_user, "id"):
+        return current_user.id
+    if isinstance(current_user, dict) and "id" in current_user:
+        return int(current_user["id"])
+    raise HTTPException(status_code=401, detail="Invalid current user")
+
+# Generic CSV header parser (returns list of headers from the CSV bytes)
+def _extract_csv_headers(file_bytes: bytes, encoding: str = "utf-8") -> Iterable[str]:
+    try:
+        s = file_bytes.decode(encoding, errors="replace")
+        # use csv.reader to correctly parse quoted headers
+        reader = csv.reader(io.StringIO(s))
+        first = next(reader, None)
+        if first is None:
+            return []
+        # strip header whitespace
+        return [h.strip() for h in first]
+    except Exception:
+        return []
+
+# Generic validator: required is set of header names (case-sensitive as-is)
+def _validate_required_headers(headers: Iterable[str], required: Set[str]):
+    hset = set(headers or [])
+    missing = [r for r in required if r not in hset]
+    return missing
+
+# Per-upload required header sets (tweak as needed)
+REQUIRED_EMPLOYMENT = {"employer_id", "start_date", "end_date", "gross_pay"}
+REQUIRED_RENTAL = {"property_id", "start_date", "end_date", "nights", "gross_payout", "net_received"}
+REQUIRED_EXPENSES = {"company_id", "property_id", "category", "description", "amount", "year"}
+REQUIRED_OTHER = {"description", "amount"}  # line_number optional in some CSVs; we allow it but prefer it
+
+@router.post("/employment")
+async def upload_employment(
+    tax_year: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    user_id = _get_user_id(current_user)
+    content = await file.read()
+
+    # header validation
+    headers = _extract_csv_headers(content)
+    missing = _validate_required_headers(headers, REQUIRED_EMPLOYMENT)
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Missing required columns in employment CSV: {', '.join(missing)}")
+
+    res = upload_service.handle_employment_upload(
+        db=db,
+        user_id=user_id,
+        tax_year=tax_year,
+        filename=file.filename,
+        file_bytes=content,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=res.get("status", 500), detail=res.get("error") or "Upload failed")
+    return {"rows_inserted": res.get("rows_inserted"), "upload_id": res.get("upload_id")}
+
+
+@router.post("/rental")
+async def upload_rental(
+    tax_year: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    user_id = _get_user_id(current_user)
+    content = await file.read()
+
+    # header validation
+    headers = _extract_csv_headers(content)
+    missing = _validate_required_headers(headers, REQUIRED_RENTAL)
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Missing required columns in rental CSV: {', '.join(missing)}")
+
+    res = upload_service.handle_rental_upload(
+        db=db,
+        user_id=user_id,
+        tax_year=tax_year,
+        filename=file.filename,
+        file_bytes=content,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=res.get("status", 500), detail=res.get("error") or "Upload failed")
+    return {"rows_inserted": res.get("rows_inserted"), "upload_id": res.get("upload_id")}
+
+
+@router.post("/expenses")
+async def upload_expenses(
+    tax_year: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    user_id = _get_user_id(current_user)
+    content = await file.read()
+
+    # header validation
+    headers = _extract_csv_headers(content)
+    missing = _validate_required_headers(headers, REQUIRED_EXPENSES)
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Missing required columns in expenses CSV: {', '.join(missing)}")
+
+    res = upload_service.handle_expenses_upload(
+        db=db,
+        user_id=user_id,
+        tax_year=tax_year,
+        filename=file.filename,
+        file_bytes=content,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=res.get("status", 500), detail=res.get("error") or "Upload failed")
+    return {"rows_inserted": res.get("rows_inserted"), "upload_id": res.get("upload_id")}
+
+
+@router.post("/other-cra-items")
+async def upload_other(
+    tax_year: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    user_id = _get_user_id(current_user)
+    content = await file.read()
+
+    # header validation
+    headers = _extract_csv_headers(content)
+    missing = _validate_required_headers(headers, REQUIRED_OTHER)
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Missing required columns in other-cra-items CSV: {', '.join(missing)}")
+
+    res = upload_service.handle_other_cra_upload(
+        db=db,
+        user_id=user_id,
+        tax_year=tax_year,
+        filename=file.filename,
+        file_bytes=content,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=res.get("status", 500), detail=res.get("error") or "Upload failed")
+    return {"rows_inserted": res.get("rows_inserted"), "upload_id": res.get("upload_id")}

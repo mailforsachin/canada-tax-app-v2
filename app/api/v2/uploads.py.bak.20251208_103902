@@ -1,0 +1,52 @@
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
+from sqlalchemy.orm import Session
+from app.core.auth import get_current_user
+from app.db.session import get_db
+from app.services import upload_service
+
+router = APIRouter()
+# Endpoints will be included under /api/v2 (main.py should prefix as needed)
+
+@router.post("/uploads/employment")
+async def upload_employment(file: UploadFile = File(...), db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    try:
+        content = await file.read()
+        res = upload_service.handle_employment_upload(db=db, user_id=current_user.id, tax_year=getattr(current_user, "active_tax_year", 2025), filename=file.filename, file_bytes=content)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "validation failed"))
+        return {"status": "ok", "upload_id": res.get("upload_id")}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/uploads/rental")
+async def upload_rental(file: UploadFile = File(...), db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    try:
+        content = await file.read()
+        res = upload_service.handle_rental_upload(db=db, user_id=current_user.id, tax_year=getattr(current_user, "active_tax_year", 2025), filename=file.filename, file_bytes=content)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "validation failed"))
+        return {"status": "ok", "upload_id": res.get("upload_id")}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/uploads/expenses")
+async def upload_expenses(file: UploadFile = File(...), db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    try:
+        content = await file.read()
+        res = upload_service.handle_expenses_upload(db=db, user_id=current_user.id, tax_year=getattr(current_user, "active_tax_year", 2025), filename=file.filename, file_bytes=content)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "validation failed"))
+        return {"status": "ok", "upload_id": res.get("upload_id")}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.post("/uploads/other-cra-items")
+async def upload_other(file: UploadFile = File(...), db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    try:
+        content = await file.read()
+        res = upload_service.handle_other_cra_upload(db=db, user_id=current_user.id, tax_year=getattr(current_user, "active_tax_year", 2025), filename=file.filename, file_bytes=content)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "validation failed"))
+        return {"status": "ok", "upload_id": res.get("upload_id")}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

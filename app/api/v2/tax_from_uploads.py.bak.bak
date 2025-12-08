@@ -1,0 +1,15 @@
+from fastapi import APIRouter, Depends
+from app.core.auth import get_current_user
+from app.models.user import User
+from app.services.tax_runner import run_tax_for_user
+
+router = APIRouter()
+
+@router.post("/api/v2/tax/run-from-uploads")
+def run_from_uploads(tax_year: int, current_user: User = Depends(get_current_user)):
+    """
+    Run tax using uploaded CSVs for the logged-in user.
+    """
+    user_id = current_user.id
+    # call the existing tax runner service (adapt if your project uses different function)
+    return run_tax_for_user(user_id=user_id, tax_year=tax_year)

@@ -1,0 +1,4 @@
+key,value
+user_id,"2"
+tax_year,"2024"
+aggregates,"{""employment_income_total"": 98232.0, ""employment_tax_deducted_total"": 17681.760009765625, ""rental_gross_total"": 8739.210006713867, ""rental_expenses_total"": 10606.0, ""rental_net_total"": 0.0, ""taxable_income"": 98232.0, ""federal_tax_estimate"": 17202.815, ""provincial_tax_estimate"": 9823.2, ""total_tax_estimate"": 27026.015}"

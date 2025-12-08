@@ -1,0 +1,27 @@
+# tax_summary.py - exposes year-summary endpoint (v2)
+from fastapi import APIRouter, Depends, HTTPException
+from app.core.auth import get_current_user
+from app.db.session import get_db
+from sqlalchemy.orm import Session
+from app.services.year_summary import get_year_summary, save_tax_calculation
+
+router = APIRouter(prefix="/api/v2/tax", tags=["tax"])
+
+def _user_id_or_401(current_user):
+    if hasattr(current_user, "id"):
+        return current_user.id
+    if isinstance(current_user, dict) and "id" in current_user:
+        return int(current_user["id"])
+    raise HTTPException(status_code=401, detail="Not authenticated")
+
+@router.get("/year-summary")
+def year_summary(tax_year: int, db: Session = Depends(get_db), current_user = Depends(get_current_user)):
+    user_id = _user_id_or_401(current_user)
+    summary = get_year_summary(db, user_id=user_id, tax_year=tax_year)
+    # save calculation snapshot
+    try:
+        calc_id = save_tax_calculation(db, user_id=user_id, tax_year=tax_year, payload=summary)
+    except Exception:
+        calc_id = None
+    summary["tax_calculation_id"] = calc_id
+    return summary

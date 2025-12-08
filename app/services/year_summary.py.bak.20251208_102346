@@ -1,0 +1,49 @@
+"""
+Year summary helpers including save_tax_calculation which persisted computed results into tax_calculations.
+"""
+import json
+import logging
+from datetime import datetime
+from typing import Dict, Any
+from sqlalchemy.orm import Session
+from app import models
+
+logger = logging.getLogger("year_summary")
+
+
+def save_tax_calculation(db: Session, user_id: int, tax_year: int, calculation_result: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Save or update a tax_calculations row for a given user and tax_year.
+    Stores calculation_result as payload_json (JSON column) when available.
+    """
+    try:
+        TaxCalculation = getattr(models, "TaxCalculation", None)
+        payload = calculation_result.copy()
+        payload_json = json.dumps(payload)
+
+        if TaxCalculation is not None:
+            # Try to find existing calculation
+            existing = db.query(TaxCalculation).filter_by(user_id=user_id, tax_year=tax_year).first()
+            if existing:
+                existing.payload_json = payload_json
+                existing.updated_at = datetime.utcnow()
+                db.add(existing)
+                db.commit()
+                logger.info("Updated tax_calculation id=%s user=%s year=%s", getattr(existing, "id", None), user_id, tax_year)
+                return {"ok": True, "id": getattr(existing, "id", None)}
+            else:
+                new = TaxCalculation(user_id=user_id, tax_year=tax_year, payload_json=payload_json, created_at=datetime.utcnow())
+                db.add(new)
+                db.commit()
+                logger.info("Created tax_calculation id=%s user=%s year=%s", getattr(new, "id", None), user_id, tax_year)
+                return {"ok": True, "id": getattr(new, "id", None)}
+        else:
+            logger.warning("TaxCalculation model not present; saving skipped.")
+            return {"ok": False, "note": "TaxCalculation model missing"}
+    except Exception as e:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.exception("save_tax_calculation failed: %s", e)
+        return {"ok": False, "error": str(e)}

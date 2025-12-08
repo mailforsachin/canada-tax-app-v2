@@ -1,0 +1,357 @@
+import os
+import csv
+from typing import Dict, Any
+
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker, Session
+
+DATABASE_URL = os.getenv("TAXAPP_DATABASE_URL")
+if not DATABASE_URL:
+    raise RuntimeError("TAXAPP_DATABASE_URL env var is not set")
+
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+router = APIRouter()
+
+def get_db() -> Session:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def insert_upload_record(
+    db: Session,
+    user_id: int,
+    upload_type: str,
+    original_filename: str,
+    stored_path: str,
+) -> int:
+    result = db.execute(
+        text(
+            """
+            INSERT INTO uploads (user_id, upload_type, original_filename, stored_path, status)
+            VALUES (:user_id, :upload_type, :original_filename, :stored_path, 'processing')
+            """
+        ),
+        {
+            "user_id": user_id,
+            "upload_type": upload_type,
+            "original_filename": original_filename,
+            "stored_path": stored_path,
+        },
+    )
+    db.commit()
+    # MySQL/MariaDB last insert id
+    upload_id = db.execute(text("SELECT LAST_INSERT_ID() AS id")).scalar()
+    return int(upload_id)
+
+
+def finalize_upload_record(db: Session, upload_id: int, rows_inserted: int, status: str):
+    db.execute(
+        text(
+            """
+            UPDATE uploads
+            SET rows_inserted = :rows_inserted,
+                status = :status
+            WHERE id = :upload_id
+            """
+        ),
+        {"rows_inserted": rows_inserted, "status": status, "upload_id": upload_id},
+    )
+    db.commit()
+
+
+def require_multipart_installed():
+    # Helper to give a nicer error if python-multipart is missing.
+    try:
+        import multipart  # type: ignore  # noqa: F401
+    except Exception as e:  # pragma: no cover
+        raise HTTPException(
+            status_code=500,
+            detail=f"python-multipart is not installed on the server: {e}",
+        )
+
+
+def parse_csv(file: UploadFile) -> Dict[str, Any]:
+    content = file.file.read().decode("utf-8-sig")
+    file.file.seek(0)
+    reader = csv.reader(content.splitlines())
+    try:
+        header = next(reader)
+    except StopIteration:
+        raise HTTPException(status_code=400, detail="CSV file is empty")
+
+    header = [h.strip() for h in header]
+    rows = []
+    for row in reader:
+        if not any(x.strip() for x in row):
+            continue
+        row_dict = dict(zip(header, [c.strip() for c in row]))
+        rows.append(row_dict)
+
+    return {"header": header, "rows": rows}
+
+
+@router.post("/uploads/rental")
+async def upload_rental_csv(
+    user_id: int = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """
+    Expected CSV columns (case-sensitive for now):
+
+      property_id, company_id, platform, unit_name, province_of_supply,
+      start_date, end_date, nights,
+      gross_payout, platform_fees, gst_collected, net_received,
+      is_short_term
+
+    Other columns will be ignored.
+    """
+    require_multipart_installed()
+
+    if file.content_type not in ("text/csv", "application/vnd.ms-excel", "application/octet-stream"):
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {file.content_type}")
+
+    os.makedirs("uploads", exist_ok=True)
+    stored_path = os.path.join("uploads", file.filename)
+    with open(stored_path, "wb") as f:
+        f.write(await file.read())
+    file.file.seek(0)
+
+    meta = parse_csv(file)
+    rows = meta["rows"]
+
+    upload_id = insert_upload_record(
+        db=db,
+        user_id=user_id,
+        upload_type="rental",
+        original_filename=file.filename,
+        stored_path=stored_path,
+    )
+
+    inserted = 0
+    for row in rows:
+        try:
+            params = {
+                "user_id": user_id,
+                "property_id": int(row.get("property_id") or 0),
+                "company_id": int(row.get("company_id") or 0) or None,
+                "platform": row.get("platform"),
+                "unit_name": row.get("unit_name"),
+                "province_of_supply": row.get("province_of_supply"),
+                "start_date": row.get("start_date") or None,
+                "end_date": row.get("end_date") or None,
+                "nights": int(row.get("nights") or 0) or None,
+                "gross_payout": float(row.get("gross_payout") or 0.0),
+                "platform_fees": float(row.get("platform_fees") or 0.0),
+                "gst_collected": float(row.get("gst_collected") or 0.0),
+                "net_received": float(row.get("net_received") or 0.0),
+                "is_short_term": 1 if str(row.get("is_short_term", "1")).strip() in ("1", "true", "True", "yes") else 0,
+                "source_type": "upload",
+                "upload_id": upload_id,
+            }
+            db.execute(
+                text(
+                    """
+                    INSERT INTO rental_income (
+                      user_id, property_id, company_id,
+                      platform, unit_name, province_of_supply,
+                      start_date, end_date, nights,
+                      gross_payout, platform_fees, gst_collected, net_received,
+                      is_short_term, source_type, upload_id
+                    )
+                    VALUES (
+                      :user_id, :property_id, :company_id,
+                      :platform, :unit_name, :province_of_supply,
+                      :start_date, :end_date, :nights,
+                      :gross_payout, :platform_fees, :gst_collected, :net_received,
+                      :is_short_term, :source_type, :upload_id
+                    )
+                    """
+                ),
+                params,
+            )
+            inserted += 1
+        except Exception:
+            # For now we just skip bad rows; can be improved later
+            continue
+
+    db.commit()
+    finalize_upload_record(db, upload_id, inserted, "completed")
+
+    return {"upload_id": upload_id, "rows_inserted": inserted}
+
+
+@router.post("/uploads/employment")
+async def upload_employment_csv(
+    user_id: int = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """
+    Expected CSV columns:
+
+      employer_id, start_date, end_date, gross_pay,
+      income_tax_withheld, cpp_withheld, ei_withheld
+
+    Others ignored.
+    """
+    require_multipart_installed()
+
+    if file.content_type not in ("text/csv", "application/vnd.ms-excel", "application/octet-stream"):
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {file.content_type}")
+
+    os.makedirs("uploads", exist_ok=True)
+    stored_path = os.path.join("uploads", file.filename)
+    with open(stored_path, "wb") as f:
+        f.write(await file.read())
+    file.file.seek(0)
+
+    meta = parse_csv(file)
+    rows = meta["rows"]
+
+    upload_id = insert_upload_record(
+        db=db,
+        user_id=user_id,
+        upload_type="employment",
+        original_filename=file.filename,
+        stored_path=stored_path,
+    )
+
+    inserted = 0
+    for row in rows:
+        try:
+            params = {
+                "user_id": user_id,
+                "employer_id": int(row.get("employer_id") or 0),
+                "start_date": row.get("start_date") or None,
+                "end_date": row.get("end_date") or None,
+                "gross_pay": float(row.get("gross_pay") or 0.0),
+                "income_tax_withheld": float(row.get("income_tax_withheld") or 0.0),
+                "cpp_withheld": float(row.get("cpp_withheld") or 0.0),
+                "ei_withheld": float(row.get("ei_withheld") or 0.0),
+                "source_type": "upload",
+                "upload_id": upload_id,
+            }
+            db.execute(
+                text(
+                    """
+                    INSERT INTO employment_income (
+                      user_id, employer_id,
+                      start_date, end_date,
+                      gross_pay, income_tax_withheld,
+                      cpp_withheld, ei_withheld,
+                      source_type, upload_id
+                    )
+                    VALUES (
+                      :user_id, :employer_id,
+                      :start_date, :end_date,
+                      :gross_pay, :income_tax_withheld,
+                      :cpp_withheld, :ei_withheld,
+                      :source_type, :upload_id
+                    )
+                    """
+                ),
+                params,
+            )
+            inserted += 1
+        except Exception:
+            continue
+
+    db.commit()
+    finalize_upload_record(db, upload_id, inserted, "completed")
+
+    return {"upload_id": upload_id, "rows_inserted": inserted}
+
+
+@router.post("/uploads/expenses")
+async def upload_expenses_csv(
+    user_id: int = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """
+    Expected CSV columns:
+
+      company_id, property_id, category, description,
+      amount, year, month,
+      occupants_count, owner_share_percent, business_use_percent,
+      guest_only
+
+    Others ignored.
+    """
+    require_multipart_installed()
+
+    if file.content_type not in ("text/csv", "application/vnd.ms-excel", "application/octet-stream"):
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {file.content_type}")
+
+    os.makedirs("uploads", exist_ok=True)
+    stored_path = os.path.join("uploads", file.filename)
+    with open(stored_path, "wb") as f:
+        f.write(await file.read())
+    file.file.seek(0)
+
+    meta = parse_csv(file)
+    rows = meta["rows"]
+
+    upload_id = insert_upload_record(
+        db=db,
+        user_id=user_id,
+        upload_type="expenses",
+        original_filename=file.filename,
+        stored_path=stored_path,
+    )
+
+    inserted = 0
+    for row in rows:
+        try:
+            params = {
+                "user_id": user_id,
+                "company_id": int(row.get("company_id") or 0) or None,
+                "property_id": int(row.get("property_id") or 0) or None,
+                "category": row.get("category"),
+                "description": row.get("description"),
+                "amount": float(row.get("amount") or 0.0),
+                "year": int(row.get("year") or 0) or None,
+                "month": int(row.get("month") or 0) or None,
+                "occupants_count": int(row.get("occupants_count") or 0) or None,
+                "owner_share_percent": float(row.get("owner_share_percent") or 0.0) or None,
+                "business_use_percent": float(row.get("business_use_percent") or 0.0) or None,
+                "guest_only": 1 if str(row.get("guest_only", "0")).strip() in ("1", "true", "True", "yes") else 0,
+                "source_type": "upload",
+                "upload_id": upload_id,
+            }
+            db.execute(
+                text(
+                    """
+                    INSERT INTO expenses (
+                      user_id, company_id, property_id,
+                      category, description,
+                      amount, year, month,
+                      occupants_count, owner_share_percent, business_use_percent,
+                      guest_only, source_type, upload_id
+                    )
+                    VALUES (
+                      :user_id, :company_id, :property_id,
+                      :category, :description,
+                      :amount, :year, :month,
+                      :occupants_count, :owner_share_percent, :business_use_percent,
+                      :guest_only, :source_type, :upload_id
+                    )
+                    """
+                ),
+                params,
+            )
+            inserted += 1
+        except Exception:
+            continue
+
+    db.commit()
+    finalize_upload_record(db, upload_id, inserted, "completed")
+
+    return {"upload_id": upload_id, "rows_inserted": inserted}

@@ -1,0 +1,84 @@
+# year_summary.py - helpers for computing and saving year summary
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+from typing import Dict, Any, Optional
+
+class NoCalculationFound(Exception):
+    pass
+
+def get_year_summary(db: Session, *, user_id:int, tax_year:int) -> Dict[str,Any]:
+    """
+    Build a minimal summary by aggregating inserted uploads.
+    This is intentionally light-weight: sums rental gross, employment gross, expenses total.
+    """
+    summary = {"tax_year": tax_year, "user_id": user_id, "employment_total": 0.0, "rental_total": 0.0, "expenses_total": 0.0}
+    # employment total
+    r = db.execute(text("SELECT SUM(gross_pay) as s FROM employment_income WHERE user_id=:uid AND tax_year=:ty"), {"uid":user_id, "ty":tax_year}).fetchone()
+    if r and r[0] is not None:
+        summary["employment_total"] = float(r[0])
+    # rental total
+    r = db.execute(text("SELECT SUM(gross_payout) as s FROM rental_income WHERE user_id=:uid AND tax_year=:ty"), {"uid":user_id, "ty":tax_year}).fetchone()
+    if r and r[0] is not None:
+        summary["rental_total"] = float(r[0])
+    # expenses total
+    r = db.execute(text("SELECT SUM(amount) as s FROM tax_app.expenses WHERE user_id=:uid AND tax_year=:ty"), {"uid":user_id, "ty":tax_year}).fetchone()
+    if r and r[0] is not None:
+        summary["expenses_total"] = float(r[0])
+    return summary
+
+def save_tax_calculation(db: Session, *, user_id:int, tax_year:int, payload:Dict[str,Any]) -> int:
+    """
+    Save a tax_calculation row (upsert style by user_id + tax_year)
+    Returns tax_calculation id
+    """
+    # serialize payload to JSON string via DB function (MySQL longtext) - we send as str(dict)
+    # Try to update existing row; if none updated, insert
+    payload_json = str(payload)
+    upd = db.execute(text("UPDATE tax_calculations SET payload_json=:p, updated_at=NOW() WHERE user_id=:uid AND tax_year=:ty"), {"p":payload_json, "uid":user_id, "ty":tax_year})
+    if upd.rowcount and upd.rowcount>0:
+        # fetch id
+        r = db.execute(text("SELECT id FROM tax_calculations WHERE user_id=:uid AND tax_year=:ty"), {"uid":user_id, "ty":tax_year}).fetchone()
+        db.commit()
+        return int(r[0])
+    ins = db.execute(text("INSERT INTO tax_calculations (user_id, tax_year, payload_json, created_at, updated_at) VALUES (:uid, :ty, :p, NOW(), NOW())"), {"uid":user_id, "ty":tax_year, "p":payload_json})
+    db.commit()
+    return int(ins.lastrowid)
+
+
+# --- compatibility wrapper: accept 'result' or 'payload' from callers ----------
+def save_tax_calculation(db, *, user_id:int, tax_year:int, result=None, payload=None, **kwargs):
+    """Compatibility wrapper: callers may supply `result=` (from tax engine)
+    or `payload=`. Normalize and call the internal implementation which expects `payload`.
+    Returns tax_calculation id.
+    """
+    _payload = payload if payload is not None else result
+    # fall back to empty dict if nothing supplied
+    if _payload is None:
+        _payload = {}
+    # If internal implementation exists with name _save_tax_calculation_impl use it,
+    # otherwise reuse current function body by importing this module and calling internal fn.
+    try:
+        # prefer an internal impl named _save_tax_calculation_impl if present
+        from app.services import year_summary as _y
+        impl = getattr(_y, "_save_tax_calculation_impl", None)
+        if impl and callable(impl):
+            return impl(db=db, user_id=user_id, tax_year=tax_year, payload=_payload)
+    except Exception:
+        pass
+    # Fallback: try to call the function defined earlier (rename safe call)
+    # We expect the original implementation is in this module as save_tax_calculation (old name).
+    # To avoid recursion, call the underlying logic as `__save_tax_impl` if present, else call the previous function name 'save_tax_calculation_impl' if it exists.
+    # As a final fallback, attempt to update/insert into tax_calculations here (simple upsert).
+    from sqlalchemy import text
+    payload_json = str(_payload)
+    # attempt update
+    upd = db.execute(text("UPDATE tax_calculations SET payload_json=:p, updated_at=NOW() WHERE user_id=:uid AND tax_year=:ty"),
+                     {"p":payload_json, "uid":user_id, "ty":tax_year})
+    if getattr(upd, "rowcount", 0):
+        r = db.execute(text("SELECT id FROM tax_calculations WHERE user_id=:uid AND tax_year=:ty"), {"uid":user_id, "ty":tax_year}).fetchone()
+        db.commit()
+        return int(r[0])
+    ins = db.execute(text("INSERT INTO tax_calculations (user_id, tax_year, payload_json, created_at, updated_at) VALUES (:uid, :ty, :p, NOW(), NOW())"),
+                     {"uid":user_id, "ty":tax_year, "p":payload_json})
+    db.commit()
+    return int(ins.lastrowid)

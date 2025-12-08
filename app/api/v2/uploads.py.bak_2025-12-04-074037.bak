@@ -1,0 +1,205 @@
+import os
+import csv
+from typing import Any, Dict
+
+from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, status
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker, Session
+
+# --- DB setup: use env if available, otherwise fall back to your known DSN ---
+# This avoids crashing when TAXAPP_DATABASE_URL is not set in systemd.
+DATABASE_URL = os.getenv(
+    "TAXAPP_DATABASE_URL",
+    "mysql+pymysql://tax_app_user:StrongTaxAppPass!2025@127.0.0.1/tax_app",
+)
+
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, future=True)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
+
+def get_db() -> Session:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# IMPORTANT:
+# main.py is already wiring this router under prefix="/api/v2"
+# so the router here should only use "/uploads"
+# => final path: /api/v2 (global) + /uploads (router) + /rental (endpoint)
+router = APIRouter(prefix="/uploads", tags=["uploads"])
+
+
+def _parse_bool(val: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    s = (val or "").strip().lower()
+    return s in {"1", "true", "yes", "y"}
+
+
+@router.post("/rental")
+async def upload_rental_csv(
+    user_id: int = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Upload a rental CSV and insert rows into rental_income + log to uploads table.
+
+    Expected CSV headers:
+      property_id,company_id,platform,unit_name,province_of_supply,
+      start_date,end_date,nights,gross_payout,platform_fees,gst_collected,
+      net_received,is_short_term
+    """
+    if not file.filename.lower().endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only .csv files are accepted.",
+        )
+
+    contents = (await file.read()).decode("utf-8", errors="ignore").splitlines()
+    if not contents:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded CSV is empty.",
+        )
+
+    reader = csv.DictReader(contents)
+    required_cols = [
+        "property_id",
+        "company_id",
+        "platform",
+        "unit_name",
+        "province_of_supply",
+        "start_date",
+        "end_date",
+        "nights",
+        "gross_payout",
+        "platform_fees",
+        "gst_collected",
+        "net_received",
+        "is_short_term",
+    ]
+    missing = [c for c in required_cols if c not in (reader.fieldnames or [])]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Missing columns in CSV: {', '.join(missing)}",
+        )
+
+    # 1) Create uploads row with status='processing'
+    uploads_insert = text("""
+        INSERT INTO uploads (user_id, upload_type, original_filename, stored_path, rows_inserted, status)
+        VALUES (:user_id, :upload_type, :filename, :stored_path, 0, 'processing')
+    """)
+    result = db.execute(
+        uploads_insert,
+        {
+            "user_id": user_id,
+            "upload_type": "rental",
+            "filename": file.filename,
+            "stored_path": "",
+        },
+    )
+    try:
+        upload_id = result.lastrowid  # MySQL/MariaDB style
+    except Exception:
+        upload_id = result.inserted_primary_key[0]
+
+    rows_inserted = 0
+    rental_insert = text("""
+        INSERT INTO rental_income (
+            user_id,
+            property_id,
+            company_id,
+            platform,
+            unit_name,
+            province_of_supply,
+            start_date,
+            end_date,
+            nights,
+            gross_payout,
+            platform_fees,
+            gst_collected,
+            net_received,
+            is_short_term,
+            source_type,
+            upload_id
+        ) VALUES (
+            :user_id,
+            :property_id,
+            :company_id,
+            :platform,
+            :unit_name,
+            :province_of_supply,
+            :start_date,
+            :end_date,
+            :nights,
+            :gross_payout,
+            :platform_fees,
+            :gst_collected,
+            :net_received,
+            :is_short_term,
+            'upload',
+            :upload_id
+        )
+    """)
+
+    try:
+        for row in reader:
+            if not row.get("property_id"):
+                # skip obviously blank lines
+                continue
+
+            db.execute(
+                rental_insert,
+                {
+                    "user_id": user_id,
+                    "property_id": int(row["property_id"]),
+                    "company_id": int(row["company_id"]) if row.get("company_id") else None,
+                    "platform": row.get("platform") or None,
+                    "unit_name": row.get("unit_name") or None,
+                    "province_of_supply": row.get("province_of_supply") or None,
+                    "start_date": row.get("start_date") or None,
+                    "end_date": row.get("end_date") or None,
+                    "nights": int(row["nights"]) if row.get("nights") else None,
+                    "gross_payout": float(row["gross_payout"]) if row.get("gross_payout") else 0.0,
+                    "platform_fees": float(row["platform_fees"]) if row.get("platform_fees") else 0.0,
+                    "gst_collected": float(row["gst_collected"]) if row.get("gst_collected") else 0.0,
+                    "net_received": float(row["net_received"]) if row.get("net_received") else 0.0,
+                    "is_short_term": 1 if _parse_bool(row.get("is_short_term", "")) else 0,
+                    "upload_id": upload_id,
+                },
+            )
+            rows_inserted += 1
+
+        # update uploads row
+        db.execute(
+            text("""
+                UPDATE uploads
+                SET rows_inserted = :rows_inserted,
+                    status = 'completed'
+                WHERE id = :upload_id
+            """),
+            {"rows_inserted": rows_inserted, "upload_id": upload_id},
+        )
+
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        # set status = 'error' for this upload
+        db.execute(
+            text("UPDATE uploads SET status = 'error' WHERE id = :upload_id"),
+            {"upload_id": upload_id},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed processing rental CSV: {exc}",
+        )
+
+    return {
+        "upload_id": upload_id,
+        "rows_inserted": rows_inserted,
+        "status": "completed",
+    }

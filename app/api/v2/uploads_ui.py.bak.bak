@@ -1,0 +1,31 @@
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+
+router = APIRouter()
+templates = Jinja2Templates(directory="app/templates")
+
+
+@router.get("/uploads", response_class=HTMLResponse)
+async def uploads_page(request: Request, tax_year: int = 2025):
+    """
+    Uploads console.
+
+    - Uses logged-in user from session (no user_id query needed).
+    - If not logged in, redirect to /login.
+    """
+    user_id = request.session.get("user_id")
+    if not user_id:
+        return RedirectResponse(url="/login", status_code=302)
+
+    username = request.session.get("username", "User")
+
+    return templates.TemplateResponse(
+        "uploads.html",
+        {
+            "request": request,
+            "user_id": user_id,
+            "username": username,
+            "tax_year": tax_year,
+        },
+    )

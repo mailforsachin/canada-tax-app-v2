@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Uploads</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding:20px; }
+    .grid { display:flex; gap:16px; flex-wrap:wrap; }
+    .card { border:1px solid #ddd; padding:16px; border-radius:8px; width:260px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+    button { margin-top:8px; padding:8px 12px; }
+    .status { margin-top:8px; font-size:0.9rem; color:#333; }
+  </style>
+</head>
+<body>
+  <h1>Uploads</h1>
+  <div class="grid">
+    <div class="card" id="card-employment">
+      <h3>Employment Income</h3>
+      <input type="file" id="file-employment"/><br/>
+      <button onclick="upload('employment')">Upload</button>
+      <div class="status" id="status-employment"></div>
+    </div>
+
+    <div class="card" id="card-rental">
+      <h3>Rental Income</h3>
+      <input type="file" id="file-rental"/><br/>
+      <button onclick="upload('rental')">Upload</button>
+      <div class="status" id="status-rental"></div>
+    </div>
+
+    <div class="card" id="card-expenses">
+      <h3>Property Expenses</h3>
+      <input type="file" id="file-expenses"/><br/>
+      <button onclick="upload('expenses')">Upload</button>
+      <div class="status" id="status-expenses"></div>
+    </div>
+
+    <div class="card" id="card-other">
+      <h3>Other CRA Items</h3>
+      <input type="file" id="file-other"/><br/>
+      <button onclick="upload('other')">Upload</button>
+      <div class="status" id="status-other"></div>
+    </div>
+  </div>
+
+<script>
+async function upload(type){
+  const fileEl = document.getElementById('file-' + type);
+  if(!fileEl.files.length){ alert('Pick a file'); return; }
+  const form = new FormData();
+  form.append('file', fileEl.files[0]);
+
+  const endpointMap = {
+    employment: '/api/v2/uploads/employment',
+    rental: '/api/v2/uploads/rental',
+    expenses: '/api/v2/uploads/expenses',
+    other: '/api/v2/uploads/other-cra-items'
+  };
+
+  const statusEl = document.getElementById('status-' + type);
+  statusEl.innerText = 'Uploading...';
+
+  try{
+    const resp = await fetch(endpointMap[type], { method:'POST', body: form, credentials:'same-origin' });
+    const text = await resp.text();
+    if(resp.ok){
+      statusEl.innerText = 'Uploaded ✓';
+    } else {
+      statusEl.innerText = 'Error: ' + resp.status + ' - ' + text;
+    }
+  }catch(e){
+    statusEl.innerText = 'Upload error: ' + e.message;
+  }
+}
+</script>
+</body>
+</html>

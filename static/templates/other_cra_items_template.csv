@@ -1,0 +1,10 @@
+code,description,amount
+30000,Basic personal amount (federal),0
+30300,Spouse or common-law partner amount,0
+30400,Eligible dependant amount,0
+31200,CPP/QPP contributions on employment income,0
+31220,EI premiums on employment income,0
+32600,Medical expenses (net of threshold),0
+33099,Charitable donations and gifts,0
+43700,Additional income tax deducted (other slips),0
+48200,Total non-refundable credits (manual adjustment),0
