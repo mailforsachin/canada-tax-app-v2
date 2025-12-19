@@ -1,0 +1,2 @@
+employer_id,start_date,end_date,gross_pay,income_tax_withheld,cpp_withheld,ei_withheld,source_type
+1,2025-01-01,2025-12-31,80000,15000,4500,900,T4

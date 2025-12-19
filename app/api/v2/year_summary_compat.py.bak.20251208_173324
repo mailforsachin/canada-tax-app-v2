@@ -1,0 +1,28 @@
+# compatibility endpoint: expose exact path /api/v2/tax/year-summary
+from fastapi import APIRouter, Depends, Query, HTTPException
+from typing import Any, Dict
+from app.core.auth import get_current_user
+# import the existing implementation helpers
+from app.api.v2 import tax_year_summary_api as ty
+
+router = APIRouter()
+
+@router.get("/api/v2/tax/year-summary", summary="Compatibility: tax year summary (proxy)")
+def compat_year_summary(
+    tax_year: int = Query(..., description="Tax year, e.g. 2025"),
+    current_user = Depends(get_current_user),
+) -> Dict[str, Any]:
+    # Reuse auth check and service call from tax_year_summary_api
+    if not current_user or not getattr(current_user, "id", None):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    user_id = int(getattr(current_user, "id"))
+
+    try:
+        summary = ty._call_year_summary_service(user_id=user_id, tax_year=tax_year)
+        normalized = ty._normalize_summary(summary)
+        if normalized is None:
+            return {"ok": True, "user_id": user_id, "tax_year": tax_year, "summary": None}
+        return normalized
+    except Exception as e:
+        # keep the error readable to debug quickly
+        raise HTTPException(status_code=500, detail=f"Compatibility proxy failed: {str(e)}")

@@ -1,42 +1,70 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
+import logging
 
 from app.db.session import get_db
-from app.services.tax_engine import run_tax_from_uploads as engine_run_from_uploads
+from app.services.tax_engine import run_tax_from_uploads
 from app.services.year_summary import save_tax_calculation
 
+log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/tax", tags=["tax"])
+
+# 🔒 SINGLE ENGINE CONTEXT (MVP MODE)
+EXECUTION_USER_ID = 1
 
 
 @router.post("/run-from-uploads")
 def run_from_uploads(
     request: Request,
-    user_id: int,
     tax_year: int,
     db: Session = Depends(get_db),
 ):
     """
-    Run the tax engine based on whatever CSV uploads exist for (user_id, tax_year).
+    Run tax calculation from uploaded CSV data.
 
-    Behaviour:
-      * Always calls the engine and upserts into tax_calculations.
-      * If the client prefers JSON (API / Postman / curl), returns JSON.
-      * If the client is a browser form (Accept contains text/html),
-        redirect back to /app/summary?tax_year=... so you see the pretty page.
+    MVP rules:
+    - Ignore auth
+    - Ignore user_id from request
+    - Always execute for EXECUTION_USER_ID
     """
-    result = engine_run_from_uploads(db=db, user_id=user_id, tax_year=tax_year)
 
-    # Persist the result for year-summary features
-    save_tax_calculation(db, user_id=user_id, tax_year=tax_year, result=result)
+    user_id = EXECUTION_USER_ID
+    log.info("Running tax engine for user_id=%s tax_year=%s", user_id, tax_year)
+
+    try:
+        result = run_tax_from_uploads(
+            db=db,
+            user_id=user_id,
+            tax_year=tax_year,
+        )
+    except Exception as e:
+        log.exception("Tax engine execution failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Tax engine error: {str(e)}",
+        )
+
+    # Persist snapshot (non-fatal if it fails)
+    try:
+        save_tax_calculation(
+            db=db,
+            user_id=user_id,
+            tax_year=tax_year,
+            result=result,
+        )
+    except Exception:
+        log.warning("save_tax_calculation failed; continuing without persistence")
 
     accept = (request.headers.get("accept") or "").lower()
+
+    # Browser → redirect back to summary
     if "text/html" in accept:
-        # Came from the web UI – go back to the summary page
         return RedirectResponse(
             url=f"/app/summary?tax_year={tax_year}",
             status_code=303,
         )
 
-    # Default: JSON API
+    # API / fetch → JSON
     return JSONResponse(content=result)

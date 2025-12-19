@@ -1,0 +1,4 @@
+line_code,description,amount,note
+10100,Extra employment income adjustment,0.00,Optional memo
+12600,Rental income adjustment,0.00,Optional memo
+15000,Other income (global adjustment),0.00,Optional memo

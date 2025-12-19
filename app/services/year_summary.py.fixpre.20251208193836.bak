@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict
+import urllib.request
+import urllib.parse
+import json
+
+
+API_BASE = "http://127.0.0.1:8020"
+
+
+class NoCalculationFound(Exception):
+    """
+    Kept for backward compatibility with existing imports.
+    Right now we always call the engine; you can raise this later
+    if you add 'no data' logic.
+    """
+    pass
+
+
+@dataclass
+class YearSummary:
+    user_id: int
+    tax_year: int
+    aggregates: Dict[str, Any]
+
+
+def _call_engine(user_id: int, tax_year: int) -> Dict[str, Any]:
+    """
+    Call the existing /api/v2/tax/run-from-uploads endpoint on localhost.
+    This reuses your existing tax engine logic and avoids touching the DB.
+    """
+    qs = urllib.parse.urlencode({"user_id": user_id, "tax_year": tax_year})
+    url = f"{API_BASE}/api/v2/tax/run-from-uploads?{qs}"
+
+    # POST with empty body
+    req = urllib.request.Request(url, data=b"", method="POST")
+    with urllib.request.urlopen(req) as resp:
+        status = resp.status
+        body = resp.read().decode("utf-8", errors="ignore")
+
+    if status != 200:
+        raise RuntimeError(f"Engine call failed ({status}): {body}")
+
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Failed to decode engine JSON: {exc} - raw={body!r}") from exc
+
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Unexpected engine response type: {type(data)!r}")
+
+    return data
+
+
+def get_year_summary(user_id: int, tax_year: int) -> YearSummary:
+    """
+    Return a YearSummary dataclass built directly from the engine output.
+    """
+    aggregates = _call_engine(user_id, tax_year)
+    return YearSummary(user_id=user_id, tax_year=tax_year, aggregates=aggregates)
+
+
+def year_summary_to_csv(summary: YearSummary) -> str:
+    """
+    Very simple CSV: key,value
+    """
+    lines = ["key,value"]
+    for key, value in summary.aggregates.items():
+        # turn nested structures into JSON strings
+        if isinstance(value, (dict, list)):
+            value_str = json.dumps(value)
+        else:
+            value_str = str(value)
+        # basic CSV escaping
+        value_str = value_str.replace('"', '""')
+        lines.append(f'{key},"{value_str}"')
+    return "\n".join(lines)
+
+# --- compatibility aliases to satisfy API callers (added 2025-12-08) ---
+# Many callers expect functions like compute_summary_for_user or year_summary.
+# Forward them to the implemented get_year_summary function.
+def _wrap_get_year_summary(*args, **kwargs):
+    """
+    Accept flexible signatures:
+      - (user_id, tax_year)
+      - (user_id, tax_year=...)
+      - (user_id=user_id, tax_year=tax_year)
+    and forward to get_year_summary(user_id:int, tax_year:int).
+    Returns the YearSummary dataclass (the API layer will normalize it).
+    """
+    # pick user_id & tax_year from args/kwargs
+    user_id = None
+    tax_year = None
+    if len(args) >= 1:
+        user_id = args[0]
+    if len(args) >= 2:
+        tax_year = args[1]
+    # kwargs override
+    if "user_id" in kwargs:
+        user_id = kwargs.get("user_id")
+    if "tax_year" in kwargs:
+        tax_year = kwargs.get("tax_year")
+    # best-effort coercion
+    if user_id is None and len(args) == 1 and isinstance(args[0], (list, tuple)) and len(args[0]) >= 1:
+        user_id = args[0][0]
+    # final check
+    if user_id is None or tax_year is None:
+        # try other common names
+        if "year" in kwargs and tax_year is None:
+            tax_year = kwargs.get("year")
+        if user_id is None and "uid" in kwargs:
+            user_id = kwargs.get("uid")
+    if user_id is None or tax_year is None:
+        raise TypeError("Expected user_id and tax_year (positional or keyword).")
+    return get_year_summary(int(user_id), int(tax_year))
+
+# Expose the common candidate names used elsewhere
+for _name in ("compute_summary_for_user", "compute_summary", "year_summary_for_user",
+              "year_summary", "run_from_uploads_and_summary", "run_from_uploads", "compute"):
+    if _name not in globals():
+        globals()[_name] = _wrap_get_year_summary
+# --- end compatibility aliases ---

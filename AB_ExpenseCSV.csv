@@ -1,0 +1,4 @@
+property_id,expense_date,expense_category,amount,description
+1,2025-02-10,UTILITIES,300,"Minor plumbing repairs"
+1,2025-05-15,UTILITIES,450,"Top-up utilities costs"
+1,2025-09-20,UTILITIES,800,"Condo insurance premium"

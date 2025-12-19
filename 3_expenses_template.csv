@@ -1,0 +1,11 @@
+property_id,expense_date,expense_category,amount,description
+1,2025-01-10,UTILITIES,120.50,Electricity bill - Jan (House 1)
+1,2025-01-15,REPAIRS_MAINTENANCE,250.00,Plumbing repair - kitchen sink (House 1)
+1,2025-02-01,PROPERTY_TAX,800.00,Property tax instalment Q1 (House 1)
+1,2025-03-05,INSURANCE,75.25,Landlord insurance premium (House 1)
+1,2025-03-20,MANAGEMENT_FEES,150.00,Property management fees (House 1)
+2,2025-01-08,UTILITIES,98.75,Electricity bill - Jan (House 2)
+2,2025-01-18,REPAIRS_MAINTENANCE,300.00,Bathroom repair (House 2)
+2,2025-02-03,PROPERTY_TAX,700.00,Property tax instalment Q1 (House 2)
+2,2025-02-22,INSURANCE,68.40,Landlord insurance premium (House 2)
+2,2025-03-15,MANAGEMENT_FEES,140.00,Property management fees (House 2)
